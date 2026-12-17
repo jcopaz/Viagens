@@ -34,12 +34,47 @@ MAX_CONSULTAS = 20
 PAUSA_ENTRE_CONSULTAS = 1.0  # segundos entre consultas
 CACHE_TTL = 3600  # segundos: repetir a mesma consulta em 1 h não gasta cota
 
-ORIGENS_BRASIL = ["GRU", "GIG", "BSB", "CNF", "VCP", "SSA", "REC", "FOR", "POA", "CWB"]
+# Cidades com vários aeroportos (códigos metropolitanos IATA). Uma consulta cobre todos
+# os aeroportos da cidade. Ficam de fora cidades cujo código metropolitano coincide
+# com um aeroporto real (ex.: MIA, IST, DXB), para não gerar ambiguidade.
+METROPOLES: dict[str, tuple[str, str, list[str]]] = {
+    "SAO": ("São Paulo", "Brazil", ["GRU", "CGH", "VCP"]),
+    "RIO": ("Rio de Janeiro", "Brazil", ["GIG", "SDU"]),
+    "BHZ": ("Belo Horizonte", "Brazil", ["CNF", "PLU"]),
+    "BUE": ("Buenos Aires", "Argentina", ["EZE", "AEP"]),
+    "NYC": ("Nova York", "United States", ["JFK", "EWR", "LGA"]),
+    "WAS": ("Washington", "United States", ["IAD", "DCA", "BWI"]),
+    "CHI": ("Chicago", "United States", ["ORD", "MDW"]),
+    "YTO": ("Toronto", "Canada", ["YYZ", "YTZ"]),
+    "LON": ("Londres", "United Kingdom", ["LHR", "LGW", "STN", "LTN", "LCY", "SEN"]),
+    "PAR": ("Paris", "France", ["CDG", "ORY", "BVA"]),
+    "MIL": ("Milão", "Italy", ["MXP", "LIN", "BGY"]),
+    "ROM": ("Roma", "Italy", ["FCO", "CIA"]),
+    "STO": ("Estocolmo", "Sweden", ["ARN", "BMA"]),
+    "MOW": ("Moscou", "Russia", ["SVO", "DME", "VKO"]),
+    "TYO": ("Tóquio", "Japan", ["HND", "NRT"]),
+    "OSA": ("Osaka", "Japan", ["KIX", "ITM"]),
+    "SEL": ("Seul", "South Korea", ["ICN", "GMP"]),
+    "BJS": ("Pequim", "China", ["PEK", "PKX"]),
+}
+
+
+def aeroportos_de(codigo: str) -> list[str]:
+    """Aeroportos de um código: a lista da cidade ou o próprio aeroporto."""
+    return METROPOLES[codigo][2] if codigo in METROPOLES else [codigo]
+
+
+def rota_valida(origem: str, destino: str) -> bool:
+    """Origem e destino distintos e sem aeroporto em comum (ex.: SAO x GRU)."""
+    return not set(aeroportos_de(origem)) & set(aeroportos_de(destino))
+
+
+ORIGENS_BRASIL = ["SAO", "RIO", "BSB", "BHZ", "SSA", "REC", "FOR", "POA", "CWB"]
 DESTINOS_POR_REGIAO = {
-    "Brasil": ["GIG", "BSB", "SSA", "REC", "FOR", "POA", "CWB", "CNF", "FLN", "NAT", "MCZ", "BEL"],
-    "América do Sul": ["EZE", "SCL", "MVD", "LIM", "BOG", "ASU", "UIO", "BRC"],
-    "América do Norte e Caribe": ["MIA", "MCO", "JFK", "LAX", "CUN", "PUJ", "MEX", "YYZ"],
-    "Europa": ["LIS", "OPO", "MAD", "BCN", "CDG", "FCO", "LHR", "AMS", "FRA", "MXP"],
+    "Brasil": ["RIO", "SAO", "BSB", "SSA", "REC", "FOR", "POA", "CWB", "BHZ", "FLN", "NAT", "MCZ"],
+    "América do Sul": ["BUE", "SCL", "MVD", "LIM", "BOG", "ASU", "UIO", "BRC"],
+    "América do Norte e Caribe": ["MIA", "MCO", "NYC", "LAX", "CUN", "PUJ", "MEX", "YTO"],
+    "Europa": ["LIS", "OPO", "MAD", "BCN", "PAR", "ROM", "LON", "AMS", "FRA", "MIL"],
 }
 
 COLUNAS = [
@@ -77,7 +112,7 @@ class SearchParams:
     def validar(self) -> None:
         if len(self.origem) != 3 or len(self.destino) != 3:
             raise FlightSearchError("Informe origem e destino com código IATA de 3 letras.")
-        if self.origem == self.destino:
+        if not rota_valida(self.origem, self.destino):
             raise FlightSearchError("Origem e destino precisam ser diferentes.")
         if self.data_ida < date.today():
             raise FlightSearchError("A data de ida já passou.")
@@ -106,11 +141,11 @@ def formatar_duracao(minutos: int | float | None) -> str:
 
 
 def _montar_query(p: SearchParams):
-    trechos = [FlightQuery(date=p.data_ida.isoformat(), from_airport=p.origem, to_airport=p.destino)]
+    # O acesso direto aceita um aeroporto por trecho: usa o principal da cidade.
+    o, d = aeroportos_de(p.origem)[0], aeroportos_de(p.destino)[0]
+    trechos = [FlightQuery(date=p.data_ida.isoformat(), from_airport=o, to_airport=d)]
     if p.data_volta:
-        trechos.append(
-            FlightQuery(date=p.data_volta.isoformat(), from_airport=p.destino, to_airport=p.origem)
-        )
+        trechos.append(FlightQuery(date=p.data_volta.isoformat(), from_airport=d, to_airport=o))
     return create_query(
         flights=trechos,
         trip="round-trip" if p.data_volta else "one-way",
@@ -165,6 +200,9 @@ def _data_hora(data_iso: str, hora: str) -> str:
 
 def _buscar_searchapi(p: SearchParams, query, chave: str) -> pd.DataFrame:
     params = params_from_query(query, chave)
+    # SearchApi aceita até 10 aeroportos separados por vírgula: a cidade inteira em 1 consulta.
+    params["departure_id"] = ",".join(aeroportos_de(p.origem))
+    params["arrival_id"] = ",".join(aeroportos_de(p.destino))
     try:
         resp = requests.get(SEARCHAPI_URL, params=params, timeout=60)
     except requests.RequestException as e:
@@ -332,7 +370,8 @@ def buscar_varredura(
     `noites` define a volta (ida + noites) em viagens de ida e volta.
     Para no primeiro erro fatal: as consultas seguintes falhariam igual.
     """
-    combos = [(o, d, dt) for o in origens for d in destinos for dt in datas_ida if o != d]
+    combos = [(o, d, dt) for o in origens for d in destinos for dt in datas_ida
+              if rota_valida(o, d)]
     if not combos:
         raise FlightSearchError("Nenhuma combinação válida de origem e destino.")
     if len(combos) > MAX_CONSULTAS:
@@ -378,7 +417,7 @@ def saldo_searchapi() -> int | None:
 # ------------------------------------------------------------------ janela de férias
 def plano_janela_minimo(origens: list[str], destinos: list[str]) -> int:
     """Mínimo de consultas para cobrir cada rota uma vez."""
-    return sum(1 for o in origens for d in destinos if o != d)
+    return sum(1 for o in origens for d in destinos if rota_valida(o, d))
 
 
 def buscar_janela(
@@ -397,7 +436,7 @@ def buscar_janela(
     2. Refinamento: em torno da melhor combinação, testa as durações mínima/máxima e datas vizinhas.
     `noites=None` significa só ida (a janela vale para a data de ida).
     """
-    rotas = [(o, d) for o in origens for d in destinos if o != d]
+    rotas = [(o, d) for o in origens for d in destinos if rota_valida(o, d)]
     if not rotas:
         raise FlightSearchError("Nenhuma combinação válida de origem e destino.")
     orcamento = min(orcamento, MAX_CONSULTAS)

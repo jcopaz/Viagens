@@ -12,8 +12,8 @@ import streamlit as st
 import database as db
 from config import DATA_DIR
 from flight_search import (
-    CLASSES, DESTINOS_POR_REGIAO, MAX_CONSULTAS, ORIGENS_BRASIL, FlightSearchError,
-    SearchParams, buscar_janela, buscar_varredura, provedor_ativo, saldo_searchapi,
+    CLASSES, DESTINOS_POR_REGIAO, MAX_CONSULTAS, METROPOLES, ORIGENS_BRASIL, FlightSearchError,
+    SearchParams, buscar_janela, buscar_varredura, provedor_ativo, rota_valida, saldo_searchapi,
 )
 from route_map import distancia_total_km, figura_rota
 
@@ -81,7 +81,17 @@ def layout_grafico(fig: go.Figure, altura: int) -> go.Figure:
 def carregar_aeroportos() -> pd.DataFrame:
     df = pd.read_csv(DATA_DIR / "airports.csv", dtype={"iata": str})
     df["rotulo"] = df["iata"] + " - " + df["cidade"] + ", " + df["pais"]
-    return df
+    # Cidades com vários aeroportos: entram no topo da lista, com as coordenadas
+    # do aeroporto principal (usadas no mapa quando ainda não há itinerário).
+    coords = df.set_index("iata")
+    cidades = [
+        {"iata": cod, "nome": "Todos os aeroportos: " + ", ".join(aps), "cidade": cidade,
+         "pais": pais, "latitude": coords.at[aps[0], "latitude"],
+         "longitude": coords.at[aps[0], "longitude"],
+         "rotulo": f"{cod} - {cidade}, {pais} · todos os aeroportos ({', '.join(aps)})"}
+        for cod, (cidade, pais, aps) in METROPOLES.items()
+    ]
+    return pd.concat([pd.DataFrame(cidades), df], ignore_index=True)
 
 
 @st.cache_data(ttl=120, show_spinner=False)
@@ -109,7 +119,7 @@ with st.sidebar:
             '<div class="sidebar-caption">Tarifas em BRL via Google Flights</div>')
 
     secao("Rota")
-    origem_lbl = st.selectbox("Origem", [QUALQUER_ORIGEM, *rotulos], index=indice("GRU"),
+    origem_lbl = st.selectbox("Origem", [QUALQUER_ORIGEM, *rotulos], index=indice("SAO"),
                               placeholder="Digite cidade ou código IATA")
     destino_lbl = st.selectbox("Destino", [QUALQUER_DESTINO, *rotulos], index=indice("LIS"),
                                placeholder="Digite cidade ou código IATA")
@@ -166,7 +176,7 @@ with st.sidebar:
     # ---- plano de consultas
     origens = ORIGENS_BRASIL if origem_lbl == QUALQUER_ORIGEM else [origem_lbl[:3]]
     destinos = DESTINOS_POR_REGIAO[regiao] if regiao else [destino_lbl[:3]]
-    n_rotas = sum(1 for o in origens for d in destinos if o != d)
+    n_rotas = sum(1 for o in origens for d in destinos if rota_valida(o, d))
     ambos_abertos = origem_lbl == QUALQUER_ORIGEM and destino_lbl == QUALQUER_DESTINO
     provedor = provedor_ativo()
 
