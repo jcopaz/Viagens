@@ -198,11 +198,8 @@ def _data_hora(data_iso: str, hora: str) -> str:
         return hora or "—"
 
 
-def _buscar_searchapi(p: SearchParams, query, chave: str) -> pd.DataFrame:
-    params = params_from_query(query, chave)
-    # SearchApi aceita até 10 aeroportos separados por vírgula: a cidade inteira em 1 consulta.
-    params["departure_id"] = ",".join(aeroportos_de(p.origem))
-    params["arrival_id"] = ",".join(aeroportos_de(p.destino))
+def requisitar_searchapi(params: dict) -> dict | None:
+    """Chama a SearchApi; devolve o JSON, None se não houver resultados, ou levanta erro."""
     try:
         resp = requests.get(SEARCHAPI_URL, params=params, timeout=60)
     except requests.RequestException as e:
@@ -223,9 +220,20 @@ def _buscar_searchapi(p: SearchParams, query, chave: str) -> pd.DataFrame:
             "SearchApi: cota de consultas esgotada ou limite por minuto atingido. "
             "Veja o consumo no painel da SearchApi.", fatal=True)
     if erro and "result" in str(erro).lower():
-        return pd.DataFrame(columns=COLUNAS)  # "sem resultados" para a rota/data
+        return None  # "sem resultados" para a rota/data
     if resp.status_code >= 400 or erro:
         raise FlightSearchError(f"SearchApi: {erro or f'HTTP {resp.status_code}'}")
+    return dados
+
+
+def _buscar_searchapi(p: SearchParams, query, chave: str) -> pd.DataFrame:
+    params = params_from_query(query, chave)
+    # SearchApi aceita até 10 aeroportos separados por vírgula: a cidade inteira em 1 consulta.
+    params["departure_id"] = ",".join(aeroportos_de(p.origem))
+    params["arrival_id"] = ",".join(aeroportos_de(p.destino))
+    dados = requisitar_searchapi(params)
+    if dados is None:
+        return pd.DataFrame(columns=COLUNAS)
 
     resultado = to_result_model(dados)
     linhas = []

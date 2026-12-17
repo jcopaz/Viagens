@@ -8,6 +8,7 @@ Streamlit com visual claro e moderno.
 - **Janela de férias**: informe o primeiro e o último dia disponíveis e a duração desejada (ex.: 7 a 10 noites). O app procura a combinação mais barata dentro do orçamento de consultas que você define. Primeiro espalha consultas pela janela, depois refina em torno da melhor data, testando datas vizinhas e outras durações. Também funciona com *Qualquer destino* (por região) ou *Qualquer origem* (10 principais aeroportos do Brasil). Máximo de 20 consultas por busca.
 - **Cidades com vários aeroportos**: São Paulo (GRU, CGH, VCP), Rio (GIG, SDU), Londres (6 aeroportos), Paris, Nova York e outras 13 cidades aparecem como um único destino. Com a SearchApi, uma única consulta cobre todos os aeroportos da cidade.
 - **Mala despachada (estimativa)**: informe quantos passageiros levam mala (ex.: 1 de 4). O app soma uma taxa estimada por mala e por trecho, editável (padrão R$ 180 em voo nacional e R$ 450 em internacional), e ordena pelo total. O Google Flights não devolve a taxa real de bagagem pela API: testamos o parâmetro `checked_bags` e os preços não mudaram.
+- **Stopover**: a aba lista os programas de parada grátis ou barata (TAP em Lisboa e no Porto, Copa no Panamá, Avianca em Bogotá, Air Europa em Madri, Icelandair, Finnair, Turkish, Etihad, Qatar, Emirates e Singapore) que aparecem nas conexões da busca ou ficam no caminho da rota. O botão *Cotar* consulta o roteiro com parada como multi-destinos na companhia do programa e compara com o preço sem parada (1 ou 2 consultas).
 - **Histórico automático**: cada busca é gravada como um lote; o app mostra o menor preço histórico, a média da rota e a variação em relação à busca anterior.
 - **Banco híbrido**: usa o **Supabase** quando as chaves existem e cai para **SQLite local** quando não existem, sem mudar nada no código.
 - **Mapa da rota**: distância exata e arcos reais com `pyproj.Geod(ellps="WGS84")`, desenhados com Plotly `Scattergeo`.
@@ -23,6 +24,7 @@ Viagens/
 ├── flight_search.py        # Motor de busca (fast-flights → DataFrame limpo)
 ├── database.py             # Persistência híbrida Supabase / SQLite + métricas
 ├── route_map.py            # Geodésicas WGS84 + mapa Plotly
+├── stopover.py             # Programas de stopover, candidatos por rota e cotação multi-destinos
 ├── config.py               # Leitura de segredos (st.secrets → .env)
 ├── setup_airports.py       # Baixa a base OpenFlights → data/airports.csv
 ├── schema.sql              # Tabela historico_voos para o Supabase

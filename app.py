@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import database as db
+import stopover
 from config import DATA_DIR
 from flight_search import (
     CLASSES, DESTINOS_POR_REGIAO, MAX_CONSULTAS, METROPOLES, ORIGENS_BRASIL, FlightSearchError,
@@ -250,6 +252,7 @@ if buscar:
         max_paradas=PARADAS[paradas_lbl], classe=CLASSES[classe_lbl],
     )
     st.session_state.pop("erro", None)
+    st.session_state.pop("cotacoes", None)
     barra = st.progress(0.0, text="Preparando consultas…")
 
     def progresso(i: int, total: int, texto: str) -> None:
@@ -264,7 +267,7 @@ if buscar:
             r = buscar_varredura(base, origens, destinos, [data_ida], noites=noites,
                                  progresso=progresso)
         st.session_state["resultado"] = {
-            "chave": chave_rota, "voos": r.voos, "consultas": r.consultas,
+            "chave": chave_rota, "voos": r.voos, "consultas": r.consultas, "base": base,
             "erros": r.erros, "interrompida": r.interrompida,
             "varredura": n_consultas > 1, "ida_e_volta": ida_e_volta,
             "adultos": int(adultos), "criancas": int(criancas),
@@ -443,9 +446,9 @@ st.html(f"""
 </div>""")
 
 # ------------------------------------------------------------------ abas
-aba_tarifas, aba_mapa, aba_hist = st.tabs(
+aba_tarifas, aba_mapa, aba_hist, aba_stop = st.tabs(
     [":material/sell: Melhores Tarifas", ":material/public: Mapa da Rota",
-     ":material/monitoring: Histórico & Tendência"]
+     ":material/monitoring: Histórico & Tendência", ":material/hotel: Stopover"]
 )
 
 
@@ -691,3 +694,113 @@ with aba_hist:
                         config={"displayModeBar": False})
         st.caption(f"{len(buscas)} busca(s) · {len(hist)} ofertas gravadas · "
                    f"banco: {db.backend_ativo()}")
+
+
+# ------------------------------------------------------------------ stopover
+with aba_stop:
+    if not rota_foco:
+        estado_vazio("Stopover por rota",
+                     "Defina origem e destino (ou faça uma busca) para ver as paradas possíveis.")
+    else:
+        # Referência: a melhor combinação encontrada (mesma rota e mesmas datas).
+        melhor = voos.iloc[0] if not voos.empty else None
+        mesmas_datas = (
+            voos[(voos["origem"] == melhor["origem"]) & (voos["destino"] == melhor["destino"])
+                 & (voos["data_ida"] == melhor["data_ida"])
+                 & (voos["data_volta"].fillna("") == (melhor["data_volta"] or ""))]
+            if melhor is not None else None)
+        cand = stopover.candidatos(*rota_foco, aeroportos, mesmas_datas)
+
+        st.caption(
+            f"Programas de stopover para {rota_foco[0]} → {rota_foco[1]}: companhias que deixam "
+            "você ficar alguns dias na cidade da conexão sem custo extra na passagem ou com "
+            "hotel grátis ou com desconto. As condições mudam: confira no site da companhia.")
+        if cand.empty:
+            estado_vazio("Nenhum programa de stopover no caminho desta rota",
+                         "Os programas conhecidos ficam longe demais do trajeto direto.")
+        else:
+            st.dataframe(
+                cand, hide_index=True, width="stretch",
+                column_order=["companhia", "cidade", "hub", "programa", "beneficio", "visto",
+                              "desvio_pct", "preco_base", "site"],
+                column_config={
+                    "companhia": st.column_config.TextColumn("Companhia", width="small"),
+                    "cidade": st.column_config.TextColumn("Parada", width="small"),
+                    "hub": st.column_config.TextColumn("Aeroporto", width="small"),
+                    "programa": st.column_config.TextColumn("Programa", width="small"),
+                    "beneficio": st.column_config.TextColumn("Benefício", width="large"),
+                    "visto": st.column_config.CheckboxColumn(
+                        "Nos resultados", help="A companhia tem voo com conexão nesse "
+                        "aeroporto entre os resultados da sua busca."),
+                    "desvio_pct": st.column_config.NumberColumn(
+                        "Desvio da rota", format="%.0f%%",
+                        help="Distância extra de ir pelo hub em vez da rota direta."),
+                    "preco_base": st.column_config.NumberColumn(
+                        "Sem parada (busca)", format="R$ %.0f",
+                        help="Menor tarifa da companhia via esse hub na sua busca, sem malas."),
+                    "site": st.column_config.LinkColumn("Condições", display_text="Site ↗"),
+                },
+            )
+
+            if provedor != "searchapi":
+                st.info("A cotação com stopover usa a SearchApi (configure SEARCHAPI_KEY).",
+                        icon=":material/key_off:")
+            elif melhor is None:
+                st.info("Faça uma busca: a cotação usa as datas da melhor opção encontrada.",
+                        icon=":material/info:")
+            else:
+                ida = date.fromisoformat(melhor["data_ida"])
+                volta = (date.fromisoformat(melhor["data_volta"])
+                         if melhor["data_volta"] and not pd.isna(melhor["data_volta"]) else None)
+                st.markdown(f"**Cotar com parada** · ida {ida:%d/%m}"
+                            + (f", volta {volta:%d/%m}" if volta else "")
+                            + f" · {resultado['adultos'] + resultado['criancas']} passageiro(s)")
+                c1, c2, c3 = st.columns([3, 1.2, 1.4], vertical_alignment="bottom")
+                i = c1.selectbox(
+                    "Parada", cand.index,
+                    format_func=lambda k: (f"{cand.at[k, 'cidade']} ({cand.at[k, 'hub']}) · "
+                                           f"{cand.at[k, 'companhia']}"))
+                linha = cand.loc[i]
+                limite = int(linha["noites_max"])
+                if volta:
+                    limite = max(1, min(limite, (volta - ida).days - 1))
+                noites_st = c2.number_input("Noites na parada", min_value=1, max_value=limite,
+                                            value=min(3, limite))
+                base_conhecida = pd.notna(linha["preco_base"])
+                custo = 1 if base_conhecida else 2
+                if c3.button(f"Cotar ({custo} consulta{'s' if custo > 1 else ''})",
+                             type="primary", icon=":material/request_quote:", width="stretch"):
+                    base_cot = replace(resultado["base"], origem=melhor["origem"],
+                                       destino=melhor["destino"], data_ida=ida, data_volta=volta)
+                    try:
+                        with st.spinner(f"Cotando parada em {linha['cidade']}…"):
+                            cot = stopover.cotar(
+                                base_cot, linha["hub"], int(noites_st), linha["cia"],
+                                float(linha["preco_base"]) if base_conhecida else None)
+                        st.session_state.setdefault("cotacoes", []).insert(
+                            0, {"cot": cot, "cidade": linha["cidade"],
+                                "companhia": linha["companhia"], "ida": ida, "volta": volta})
+                        saldo_cache.clear()
+                    except FlightSearchError as e:
+                        st.error(str(e), icon=":material/error:")
+
+            for item in st.session_state.get("cotacoes", []):
+                cot = item["cot"]
+                rotulo, tipo_badge = stopover.classificar(cot)
+                saida = item["ida"] + timedelta(days=cot.noites)
+                with st.container(border=True):
+                    st.html(
+                        f"<b>{item['cidade']} ({cot.hub})</b> · {item['companhia']} · "
+                        f"{cot.noites} noite(s): chega {item['ida']:%d/%m}, segue viagem "
+                        f"{saida:%d/%m} &nbsp;{badge(rotulo, tipo_badge)}")
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("Sem parada", brl(cot.preco_sem_parada))
+                    m2.metric("Com parada", brl(cot.preco_com_parada))
+                    if cot.diferenca is not None:
+                        m3.metric("Diferença", brl(abs(cot.diferenca)),
+                                  delta=f"{cot.diferenca_pct:+.1f}%", delta_color="inverse",
+                                  help="Positivo = a parada custa mais.")
+                    st.caption("Preço total do roteiro para todos os passageiros, sem malas, "
+                               f"só na {item['companhia']}. Confirme na compra: o Google pode "
+                               "mostrar a tarifa de uma combinação de voos diferente.")
+
