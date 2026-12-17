@@ -13,7 +13,7 @@ import database as db
 from config import DATA_DIR
 from flight_search import (
     CLASSES, DESTINOS_POR_REGIAO, MAX_CONSULTAS, ORIGENS_BRASIL, FlightSearchError,
-    SearchParams, buscar_varredura, datas_no_periodo,
+    SearchParams, buscar_varredura, datas_no_periodo, provedor_ativo,
 )
 from route_map import distancia_total_km, figura_rota
 
@@ -132,6 +132,9 @@ with st.sidebar:
         data_ida = st.date_input("A partir de", value=date.today() + timedelta(days=7),
                                  min_value=date.today(), format="DD/MM/YYYY")
         periodo = PERIODOS[st.selectbox("Período", list(PERIODOS), index=1)]
+        n_datas_pedido = st.slider("Datas a consultar", min_value=2, max_value=MAX_CONSULTAS,
+                                   value=8, help="Distribuídas igualmente no período. "
+                                   "Cada data é uma consulta.")
         noites = (st.number_input("Noites no destino", min_value=1, max_value=60, value=7)
                   if ida_e_volta else None)
 
@@ -151,7 +154,8 @@ with st.sidebar:
     n_rotas = sum(1 for o in origens for d in destinos if o != d)
     ambos_abertos = origem_lbl == QUALQUER_ORIGEM and destino_lbl == QUALQUER_DESTINO
     if flexivel:
-        datas = datas_no_periodo(data_ida, periodo, max(1, MAX_CONSULTAS // max(n_rotas, 1)))
+        datas = datas_no_periodo(data_ida, periodo,
+                                 max(1, min(n_datas_pedido, MAX_CONSULTAS // max(n_rotas, 1))))
     else:
         datas = [data_ida]
     n_consultas = n_rotas * len(datas)
@@ -164,13 +168,18 @@ with st.sidebar:
     elif n_consultas > MAX_CONSULTAS:
         bloqueio = f"{n_consultas} consultas: o máximo é {MAX_CONSULTAS}. Reduza a varredura."
 
+    provedor = provedor_ativo()
     if bloqueio:
         st.warning(bloqueio, icon=":material/info:")
-    elif n_consultas > 1:
-        detalhe = (f"{len(datas)} datas" if len(datas) > 1 else "1 data") + \
-                  (f" × {n_rotas} rotas" if n_rotas > 1 else "")
-        st.caption(f":material/travel_explore: Varredura: {detalhe} = **{n_consultas} consultas** "
-                   f"(~{n_consultas * 4} s)")
+    else:
+        detalhe = (f"{len(datas)} datas" if len(datas) > 1 else "1 data") + (
+            f" × {n_rotas} rotas" if n_rotas > 1 else "")
+        cota = " da cota da SearchApi" if provedor == "searchapi" else ""
+        if n_consultas > 1:
+            st.caption(f":material/travel_explore: {detalhe} = **{n_consultas} consultas**{cota} "
+                       f"(~{n_consultas * 4} s). Repetições na mesma hora não gastam cota.")
+        elif cota:
+            st.caption(f":material/travel_explore: 1 consulta{cota}.")
 
     buscar = st.button("Buscar passagens", type="primary", icon=":material/search:",
                        width="stretch", disabled=bool(bloqueio))
@@ -246,20 +255,27 @@ if db.backend_ativo() == "supabase":
     status = '<span class="status-dot cloud"></span>Conectado: Supabase'
 else:
     status = '<span class="status-dot local"></span>Modo Local: SQLite'
+fonte = {
+    "searchapi": '<span class="status-dot cloud"></span>Fonte: SearchApi',
+    "brightdata": '<span class="status-dot cloud"></span>Fonte: Bright Data',
+}.get(provedor, '<span class="status-dot local"></span>Fonte: Google direto')
 st.html(f"""
 <div class="hero">
   <div>
     <h1>Radar de Passagens</h1>
     <p>Busca de tarifas, monitoramento de preços e rotas geodésicas · {rotulo_origem} → {rotulo_destino}</p>
   </div>
-  <span class="status-pill">{status}</span>
+  <div class="status-group">
+    <span class="status-pill">{fonte}</span>
+    <span class="status-pill">{status}</span>
+  </div>
 </div>""")
 
 if st.session_state.get("erro"):
     st.error(st.session_state["erro"], icon=":material/error:")
 if resultado and resultado["interrompida"] and not voos.empty:
-    st.warning(f"Varredura interrompida após {resultado['consultas']} consultas: o Google pediu "
-               "verificação anti-robô. Mostrando o que foi encontrado até aí.",
+    st.warning(f"Varredura interrompida após {resultado['consultas']} consultas: "
+               f"{resultado['erros'][-1].split(': ', 1)[-1]} Mostrando o que foi encontrado até aí.",
                icon=":material/pause_circle:")
 if erro_hist:
     st.warning(f"Não foi possível ler o histórico: {erro_hist}", icon=":material/database:")
@@ -418,6 +434,13 @@ with aba_tarifas:
             + (f", {resultado['criancas']} criança(s)" if resultado["criancas"] else "")
             + f" · {'ida e volta' if resultado['ida_e_volta'] else 'só ida'} · preço total em BRL"
         )
+        nivel, faixa = voos.attrs.get("nivel_preco"), voos.attrs.get("faixa_tipica")
+        if nivel:
+            tipo_badge = {"baixo": "down", "alto": "up"}.get(nivel, "neutral")
+            texto_faixa = (f" · faixa típica da rota: {brl(faixa[0])} a {brl(faixa[1])}"
+                           if faixa else "")
+            st.html(f'<div class="kpi-sub" style="margin:-0.3rem 0 0.6rem">Avaliação do Google: '
+                    f'{badge("preço " + nivel, tipo_badge)}{texto_faixa}</div>')
         colunas = ["ida_fmt"] + (["volta_fmt"] if resultado["ida_e_volta"] else []) + [
             "companhia", "rota", "paradas_badge", "duracao", "partida", "chegada",
             "preco_brl", "faixa", "url_referencia"]
@@ -436,7 +459,8 @@ with aba_tarifas:
                     "Paradas", options=BADGE_PARADAS,
                     color=["#10B981", "#F59E0B", "#F97316", "#EF4444"], width="small"),
                 "duracao": st.column_config.TextColumn(
-                    "Tempo de voo", width="small", help="Soma dos trechos de ida, sem escalas."),
+                    "Duração (ida)", width="small",
+                    help="Via SearchApi: total com conexões. Acesso direto: soma dos voos."),
                 "partida": st.column_config.TextColumn("Partida", width="small"),
                 "chegada": st.column_config.TextColumn("Chegada", width="small"),
                 "preco_brl": st.column_config.NumberColumn("Preço", format="R$ %.2f",

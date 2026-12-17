@@ -4,7 +4,7 @@ Busca de passagens aéreas em **BRL**, monitoramento do **histórico de preços*
 **mapa geodésico** das rotas (arcos de grande círculo no elipsoide WGS84), em uma interface
 Streamlit com visual claro e moderno.
 
-- **Busca** no Google Flights via [`fast-flights`](https://github.com/AWeirdDev/fast-flights): só ida ou ida e volta, adultos e crianças, máximo de paradas, classe econômica ou executiva.
+- **Busca** de dados do Google Flights pela [SearchApi](https://www.searchapi.io), com a [`fast-flights`](https://github.com/AWeirdDev/fast-flights) montando as consultas. Sem chave, o app tenta o acesso direto ao Google: só ida ou ida e volta, adultos e crianças, máximo de paradas, classe econômica ou executiva.
 - **Menor preço em qualquer data ou destino**: com *Datas flexíveis* o app varre um período (30/60/90 dias) e monta um calendário de preços. Com *Qualquer destino* (por região) ou *Qualquer origem* (10 principais aeroportos do Brasil), compara as rotas. Cada varredura faz no máximo 20 consultas.
 - **Histórico automático**: cada busca é gravada como um lote; o app mostra o menor preço histórico, a média da rota e a variação em relação à busca anterior.
 - **Banco híbrido**: usa o **Supabase** quando as chaves existem e cai para **SQLite local** quando não existem, sem mudar nada no código.
@@ -113,9 +113,13 @@ copie `.env.example` para `.env` (ou `.streamlit/secrets.toml.example` para
    ```toml
    SUPABASE_URL = "https://SEU-PROJETO.supabase.co"
    SUPABASE_KEY = "sua-chave-anon-ou-publishable"
+   SEARCHAPI_KEY = "sua-chave-da-searchapi"
    ```
 
-4. Clique em **Deploy**. O cabeçalho deve mostrar **Conectado: Supabase**.
+4. Clique em **Deploy**. O cabeçalho deve mostrar **Fonte: SearchApi** e **Conectado: Supabase**.
+
+> Sem `SEARCHAPI_KEY` o app tenta acessar o Google Flights diretamente, e o Google bloqueia
+> servidores de nuvem com uma verificação anti-robô. No Streamlit Cloud a chave é necessária.
 
 ---
 
@@ -142,15 +146,26 @@ Se algum secret faltar, o passo correspondente é pulado com um aviso, sem falha
 
 ---
 
+## Fonte dos dados: SearchApi
+
+1. Crie uma conta em [searchapi.io](https://www.searchapi.io) e copie a **API Key** do painel.
+2. Cadastre a chave como `SEARCHAPI_KEY` no `.env` (local) e nos Secrets do Streamlit Cloud.
+3. Cada combinação de rota e data é **1 consulta** da cota. Repetir a mesma consulta dentro de
+   1 hora usa o cache e não gasta cota. Na varredura flexível, o controle *Datas a consultar*
+   (padrão 8) define o consumo, e a barra lateral mostra o total antes de buscar.
+4. Se a chave for inválida ou a cota acabar, o app avisa e interrompe a varredura na hora.
+
+Com a SearchApi, a duração exibida inclui o tempo de conexão, e a aba de tarifas mostra a
+avaliação do Google para a rota (preço baixo, típico ou alto, com a faixa típica).
+
 ## Limitações conhecidas
 
-- O `fast-flights` lê a página pública do Google Flights. O Google às vezes responde com uma
-  **verificação anti-robô**, mais comum em IPs de nuvem e de redes corporativas. Nesse caso o app
-  mostra o aviso e mantém o histórico e o mapa funcionando. Para buscas mais estáveis, configure o
-  secret opcional `BRIGHT_DATA_API_KEY`: a biblioteca passa então a buscar pela SERP API da
-  [Bright Data](https://brightdata.com), um serviço pago.
+- Sem `SEARCHAPI_KEY`, o `fast-flights` lê a página pública do Google Flights, e o Google costuma
+  responder com uma **verificação anti-robô** em IPs de nuvem e de redes corporativas. Isso
+  funciona, na prática, só em redes residenciais. O app também aceita `BRIGHT_DATA_API_KEY`
+  (SERP API da [Bright Data](https://brightdata.com)) como alternativa paga.
 - A varredura faz uma consulta por combinação de rota e data, com 1 s de pausa entre elas, e
   para na primeira verificação anti-robô. O Explorar do Google Flights (qualquer destino em uma
   única consulta) não está disponível no `fast-flights`.
-- A coluna "Tempo de voo" soma a duração dos trechos de ida e não inclui o tempo de conexão.
+- No acesso direto (sem SearchApi), a coluna "Duração" soma só os voos e não inclui o tempo de conexão.
 - Base de aeroportos: [OpenFlights](https://openflights.org/data.html) (Open Database License).
