@@ -167,6 +167,20 @@ with st.sidebar:
     c3, c4 = st.columns(2)
     adultos = c3.number_input("Adultos", min_value=1, max_value=9, value=1, step=1)
     criancas = c4.number_input("Crianças", min_value=0, max_value=8, value=0, step=1)
+    n_pax = int(adultos) + int(criancas)
+    n_malas = st.number_input(
+        "Passageiros com mala despachada", min_value=0, max_value=n_pax, value=0, step=1,
+        help="Tarifas mais baratas costumam incluir só a bagagem de mão. O custo das malas é "
+             "uma estimativa somada ao preço; mudar este campo não gasta consulta.")
+    if n_malas:
+        with st.expander("Valor estimado por mala", icon=":material/luggage:"):
+            st.caption("Por mala, por trecho (ida e volta = 2 trechos). Ajuste conforme a "
+                       "companhia: compra antecipada no site costuma sair mais barata.")
+            taxa_nacional = st.number_input("Voo nacional (R$)", min_value=0, value=180, step=10)
+            taxa_internacional = st.number_input("Voo internacional (R$)", min_value=0,
+                                                 value=450, step=10)
+    else:
+        taxa_nacional, taxa_internacional = 180, 450
     paradas_lbl = st.selectbox("Máximo de paradas", list(PARADAS), index=0)
     classe_lbl = st.selectbox("Classe", list(CLASSES), index=0)
     preco_alvo = st.number_input("Preço-alvo (R$)", min_value=0.0, value=3500.0, step=100.0,
@@ -281,6 +295,27 @@ if resultado and resultado["chave"] != chave_rota:
     resultado = None
 voos: pd.DataFrame = resultado["voos"] if resultado else pd.DataFrame()
 
+PAIS = aeroportos.drop_duplicates("iata").set_index("iata")["pais"]
+
+
+def aplicar_malas(df: pd.DataFrame, ida_e_volta: bool) -> pd.DataFrame:
+    """Soma a estimativa de malas ao preço e reordena pelo total.
+
+    `tarifa_brl` guarda o preço do Google; `preco_brl` passa a ser o total com malas,
+    para que KPIs, gráficos e ranking usem o custo real da viagem.
+    """
+    df = df.copy()
+    df["tarifa_brl"] = df["preco_brl"]
+    nacional = (df["origem"].map(PAIS) == "Brazil") & (df["destino"].map(PAIS) == "Brazil")
+    taxa = nacional.map({True: taxa_nacional, False: taxa_internacional})
+    df["malas_brl"] = n_malas * taxa * (2 if ida_e_volta else 1)
+    df["preco_brl"] = df["tarifa_brl"] + df["malas_brl"]
+    return df.sort_values(["preco_brl", "duracao_min"]).reset_index(drop=True)
+
+
+if not voos.empty:
+    voos = aplicar_malas(voos, resultado["ida_e_volta"])
+
 # Rota "em foco" para histórico e KPIs: a mais barata encontrada, ou a rota fixa escolhida.
 if not voos.empty:
     rota_foco = (voos.iloc[0]["origem"], voos.iloc[0]["destino"])
@@ -352,6 +387,10 @@ elif resultado["varredura"]:
         n_noites = (date.fromisoformat(melhor["data_volta"])
                     - date.fromisoformat(melhor["data_ida"])).days
         sub1 += f" · volta {data_br(melhor['data_volta'])[:5]} ({n_noites} noites)"
+elif n_malas:
+    melhor = voos.iloc[0]
+    sub1 = (f"tarifa {brl(melhor['tarifa_brl'])} + "
+            + badge(f"{n_malas} mala(s) ≈ {brl(melhor['malas_brl'])}", "info"))
 elif variacao is None:
     sub1 = badge("primeira busca da rota", "neutral")
 else:
@@ -508,6 +547,7 @@ with aba_tarifas:
             f"{resultado['adultos']} adulto(s)"
             + (f", {resultado['criancas']} criança(s)" if resultado["criancas"] else "")
             + f" · {'ida e volta' if resultado['ida_e_volta'] else 'só ida'} · preço total em BRL"
+            + (f" · {n_malas} mala(s) despachada(s) estimada(s)" if n_malas else "")
         )
         nivel, faixa = voos.attrs.get("nivel_preco"), voos.attrs.get("faixa_tipica")
         if nivel:
@@ -519,6 +559,7 @@ with aba_tarifas:
         tabela = com_noites(tabela)
         colunas = ["ida_fmt"] + (["volta_fmt", "noites"] if resultado["ida_e_volta"] else []) + [
             "companhia", "rota", "paradas_badge", "duracao", "partida", "chegada",
+            *(["tarifa_brl", "malas_brl"] if n_malas else []),
             "preco_brl", "faixa", "url_referencia"]
         st.dataframe(
             tabela,
@@ -540,8 +581,13 @@ with aba_tarifas:
                     help="Via SearchApi: total com conexões. Acesso direto: soma dos voos."),
                 "partida": st.column_config.TextColumn("Partida", width="small"),
                 "chegada": st.column_config.TextColumn("Chegada", width="small"),
-                "preco_brl": st.column_config.NumberColumn("Preço", format="R$ %.2f",
-                                                           width="small"),
+                "tarifa_brl": st.column_config.NumberColumn("Tarifa", format="R$ %.2f",
+                                                            width="small"),
+                "malas_brl": st.column_config.NumberColumn(
+                    "Malas (estim.)", format="R$ %.2f", width="small",
+                    help="Estimativa: passageiros com mala × valor por mala × trechos."),
+                "preco_brl": st.column_config.NumberColumn(
+                    "Total c/ malas" if n_malas else "Preço", format="R$ %.2f", width="small"),
                 "faixa": st.column_config.ProgressColumn(
                     "Faixa de preço", format="R$ %.0f", min_value=pmin,
                     max_value=pmax if pmax > pmin else pmin + 1, color="primary"),
