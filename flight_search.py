@@ -362,6 +362,123 @@ def buscar_varredura(
     return ResultadoVarredura(_juntar(partes), len(combos), erros, False)
 
 
+def saldo_searchapi() -> int | None:
+    """Consultas restantes na conta SearchApi (o endpoint /me não consome cota)."""
+    chave = get_secret("SEARCHAPI_KEY")
+    if not chave:
+        return None
+    try:
+        resp = requests.get(SEARCHAPI_URL.rsplit("/", 1)[0] + "/me",
+                            params={"api_key": chave}, timeout=15)
+        return int(resp.json()["account"]["remaining_searches"])
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------------------ janela de férias
+def plano_janela_minimo(origens: list[str], destinos: list[str]) -> int:
+    """Mínimo de consultas para cobrir cada rota uma vez."""
+    return sum(1 for o in origens for d in destinos if o != d)
+
+
+def buscar_janela(
+    base: SearchParams,
+    origens: list[str],
+    destinos: list[str],
+    inicio: date,
+    fim: date,
+    noites: tuple[int, int] | None,
+    orcamento: int,
+    progresso: Callable[[int, int, str], None] | None = None,
+) -> ResultadoVarredura:
+    """Procura a combinação mais barata dentro da janela [inicio, fim] gastando até `orcamento` consultas.
+
+    1. Exploração: para cada rota, datas de ida espalhadas pela janela, com a duração média.
+    2. Refinamento: em torno da melhor combinação, testa as durações mínima/máxima e datas vizinhas.
+    `noites=None` significa só ida (a janela vale para a data de ida).
+    """
+    rotas = [(o, d) for o in origens for d in destinos if o != d]
+    if not rotas:
+        raise FlightSearchError("Nenhuma combinação válida de origem e destino.")
+    orcamento = min(orcamento, MAX_CONSULTAS)
+    if orcamento < len(rotas):
+        raise FlightSearchError(f"O orçamento precisa de ao menos {len(rotas)} consultas.")
+
+    n_min, n_max = noites if noites else (0, 0)
+    n_med = round((n_min + n_max) / 2)
+    ultima_ida = fim - timedelta(days=n_min)
+    if ultima_ida < inicio:
+        raise FlightSearchError("A janela é menor que a duração mínima da viagem.")
+
+    def cabe(ida: date, n: int) -> bool:
+        return inicio <= ida and ida + timedelta(days=n) <= fim and ida >= date.today()
+
+    # ~40% do orçamento refina a melhor combinação; o resto explora a janela.
+    refinar = min(round(orcamento * 0.4), 6) if orcamento - len(rotas) >= 2 else 0
+    por_rota = max(1, (orcamento - refinar) // len(rotas))
+    ultima_ida_med = max(inicio, fim - timedelta(days=n_med))
+    vao = (ultima_ida_med - inicio).days + 1
+
+    plano: list[tuple[str, str, date, int]] = []
+    for o, d in rotas:
+        if por_rota == 1:  # amostra única: o meio da janela é mais representativo
+            datas_ida = [inicio + timedelta(days=(vao - 1) // 2)]
+        else:
+            datas_ida = datas_no_periodo(inicio, vao, por_rota)
+        plano.extend((o, d, ida, n_med) for ida in datas_ida)
+
+    feitos: set[tuple[str, str, date, int]] = set()
+    partes, erros = [], []
+
+    def executar(item, i_atual: int) -> bool:
+        """Roda uma consulta; devolve False se a varredura deve parar."""
+        o, d, ida, n = item
+        feitos.add(item)
+        if progresso:
+            volta_txt = f" + {n} noites" if noites else ""
+            progresso(i_atual, orcamento, f"{o} → {d} · {ida:%d/%m}{volta_txt}")
+        p = replace(base, origem=o, destino=d, data_ida=ida,
+                    data_volta=ida + timedelta(days=n) if noites else None)
+        try:
+            df = buscar_voos(p)
+            if not df.empty:
+                partes.append(df)
+        except FlightSearchError as e:
+            erros.append(f"{o} → {d} em {ida:%d/%m}: {e}")
+            if e.fatal:
+                return False
+        time.sleep(PAUSA_ENTRE_CONSULTAS)
+        return True
+
+    # Fase 1 — exploração
+    for item in plano[:orcamento]:
+        if not executar(item, len(feitos)):
+            return ResultadoVarredura(_juntar(partes), len(feitos), erros, True)
+
+    # Fase 2 — refinamento em torno da melhor combinação
+    while len(feitos) < orcamento and partes:
+        atual = _juntar(partes).iloc[0]
+        o, d = atual["origem"], atual["destino"]
+        ida = date.fromisoformat(atual["data_ida"])
+        n = (date.fromisoformat(atual["data_volta"]) - ida).days if noites else 0
+        # Datas vizinhas pesam mais no preço que a duração: testa-as primeiro.
+        candidatos = [
+            (o, d, ida - timedelta(days=2), n), (o, d, ida + timedelta(days=2), n),
+            (o, d, ida - timedelta(days=1), n), (o, d, ida + timedelta(days=1), n),
+            (o, d, ida, n_min), (o, d, ida, n_max),
+            (o, d, ida - timedelta(days=4), n), (o, d, ida + timedelta(days=4), n),
+        ]
+        proximo = next((c for c in candidatos if c not in feitos and cabe(c[2], c[3])), None)
+        if proximo is None:
+            break
+        if not executar(proximo, len(feitos)):
+            return ResultadoVarredura(_juntar(partes), len(feitos), erros, True)
+
+    if progresso:
+        progresso(orcamento, orcamento, "concluído")
+    return ResultadoVarredura(_juntar(partes), len(feitos), erros, False)
+
+
 def _juntar(partes: list[pd.DataFrame]) -> pd.DataFrame:
     if not partes:
         return pd.DataFrame(columns=COLUNAS)

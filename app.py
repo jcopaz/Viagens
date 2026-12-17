@@ -13,7 +13,7 @@ import database as db
 from config import DATA_DIR
 from flight_search import (
     CLASSES, DESTINOS_POR_REGIAO, MAX_CONSULTAS, ORIGENS_BRASIL, FlightSearchError,
-    SearchParams, buscar_varredura, datas_no_periodo, provedor_ativo,
+    SearchParams, buscar_janela, buscar_varredura, provedor_ativo, saldo_searchapi,
 )
 from route_map import distancia_total_km, figura_rota
 
@@ -31,7 +31,6 @@ PARADAS = {"Qualquer": None, "Somente diretos": 0, "Até 1 parada": 1, "Até 2 p
 BADGE_PARADAS = ["Direto", "1 parada", "2 paradas", "3+ paradas"]
 QUALQUER_ORIGEM = "Qualquer origem (principais aeroportos do Brasil)"
 QUALQUER_DESTINO = "Qualquer destino (por região)"
-PERIODOS = {"Próximos 30 dias": 30, "Próximos 60 dias": 60, "Próximos 90 dias": 90}
 
 AZUL, ROSA, VERDE, CINZA, TEXTO = "#2563EB", "#DB2777", "#10B981", "#94A3B8", "#334155"
 
@@ -56,6 +55,11 @@ def data_br(iso: str | None) -> str:
     return "—" if not iso or pd.isna(iso) else f"{date.fromisoformat(iso):%d/%m/%Y}"
 
 
+def com_noites(df: pd.DataFrame) -> pd.DataFrame:
+    volta = pd.to_datetime(df["data_volta"], errors="coerce")
+    return df.assign(noites=(volta - pd.to_datetime(df["data_ida"])).dt.days)
+
+
 def secao(titulo: str) -> None:
     st.html(f'<div class="sidebar-section">{titulo}</div>')
 
@@ -78,6 +82,11 @@ def carregar_aeroportos() -> pd.DataFrame:
     df = pd.read_csv(DATA_DIR / "airports.csv", dtype={"iata": str})
     df["rotulo"] = df["iata"] + " - " + df["cidade"] + ", " + df["pais"]
     return df
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def saldo_cache() -> int | None:
+    return saldo_searchapi()
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -112,11 +121,12 @@ with st.sidebar:
     tipo = st.segmented_control("Tipo de viagem", ["Só ida", "Ida e volta"],
                                 default="Ida e volta", width="stretch") or "Ida e volta"
     ida_e_volta = tipo == "Ida e volta"
-    modo_datas = st.segmented_control("Datas", ["Datas fixas", "Datas flexíveis"],
+    modo_datas = st.segmented_control("Datas", ["Datas fixas", "Janela de férias"],
                                       default="Datas fixas", width="stretch") or "Datas fixas"
-    flexivel = modo_datas == "Datas flexíveis"
+    janela_modo = modo_datas == "Janela de férias"
 
-    if not flexivel:
+    noites, noites_faixa, jan_ini, jan_fim = None, None, None, None
+    if not janela_modo:
         if ida_e_volta:
             c1, c2 = st.columns(2)
             data_ida = c1.date_input("Ida", value=date.today() + timedelta(days=30),
@@ -127,16 +137,21 @@ with st.sidebar:
         else:
             data_ida = st.date_input("Ida", value=date.today() + timedelta(days=30),
                                      min_value=date.today(), format="DD/MM/YYYY")
-            noites = None
     else:
-        data_ida = st.date_input("A partir de", value=date.today() + timedelta(days=7),
-                                 min_value=date.today(), format="DD/MM/YYYY")
-        periodo = PERIODOS[st.selectbox("Período", list(PERIODOS), index=1)]
-        n_datas_pedido = st.slider("Datas a consultar", min_value=2, max_value=MAX_CONSULTAS,
-                                   value=8, help="Distribuídas igualmente no período. "
-                                   "Cada data é uma consulta.")
-        noites = (st.number_input("Noites no destino", min_value=1, max_value=60, value=7)
-                  if ida_e_volta else None)
+        janela = st.date_input(
+            "Janela de férias",
+            value=(date.today() + timedelta(days=30), date.today() + timedelta(days=60)),
+            min_value=date.today(), format="DD/MM/YYYY",
+            help="Primeiro e último dia disponíveis: ida e volta precisam caber na janela.")
+        if isinstance(janela, (tuple, list)) and len(janela) == 2:
+            jan_ini, jan_fim = janela
+        dias_janela = (jan_fim - jan_ini).days if jan_ini else 0
+        if ida_e_volta:
+            teto = max(2, min(30, dias_janela))
+            noites_faixa = st.slider("Noites no destino", min_value=1, max_value=teto,
+                                     value=(min(7, teto), min(10, teto)),
+                                     help="Duração mínima e máxima da viagem.")
+        data_ida = jan_ini or date.today()
 
     secao("Passageiros e filtros")
     c3, c4 = st.columns(2)
@@ -153,33 +168,44 @@ with st.sidebar:
     destinos = DESTINOS_POR_REGIAO[regiao] if regiao else [destino_lbl[:3]]
     n_rotas = sum(1 for o in origens for d in destinos if o != d)
     ambos_abertos = origem_lbl == QUALQUER_ORIGEM and destino_lbl == QUALQUER_DESTINO
-    if flexivel:
-        datas = datas_no_periodo(data_ida, periodo,
-                                 max(1, min(n_datas_pedido, MAX_CONSULTAS // max(n_rotas, 1))))
-    else:
-        datas = [data_ida]
-    n_consultas = n_rotas * len(datas)
+    provedor = provedor_ativo()
+
+    orcamento = n_rotas
+    if janela_modo and not ambos_abertos and 0 < n_rotas < MAX_CONSULTAS:
+        orcamento = st.slider(
+            "Consultas a gastar", min_value=n_rotas, max_value=MAX_CONSULTAS,
+            value=min(MAX_CONSULTAS, max(8, n_rotas + 4)),
+            help="Mais consultas cobrem melhor a janela. Parte delas refina a busca em "
+                 "torno da data mais barata encontrada.")
+    n_consultas = orcamento
 
     bloqueio = None
     if ambos_abertos:
         bloqueio = "Escolha ao menos a origem ou o destino."
     elif n_rotas == 0:
         bloqueio = "Origem e destino precisam ser diferentes."
+    elif janela_modo and not jan_ini:
+        bloqueio = "Selecione o primeiro e o último dia da janela."
+    elif janela_modo and noites_faixa and dias_janela < noites_faixa[0]:
+        bloqueio = "A janela é menor que a duração mínima da viagem."
     elif n_consultas > MAX_CONSULTAS:
-        bloqueio = f"{n_consultas} consultas: o máximo é {MAX_CONSULTAS}. Reduza a varredura."
+        bloqueio = f"{n_consultas} consultas: o máximo é {MAX_CONSULTAS}. Reduza a busca."
 
-    provedor = provedor_ativo()
+    cota = " da cota da SearchApi" if provedor == "searchapi" else ""
     if bloqueio:
         st.warning(bloqueio, icon=":material/info:")
-    else:
-        detalhe = (f"{len(datas)} datas" if len(datas) > 1 else "1 data") + (
-            f" × {n_rotas} rotas" if n_rotas > 1 else "")
-        cota = " da cota da SearchApi" if provedor == "searchapi" else ""
-        if n_consultas > 1:
-            st.caption(f":material/travel_explore: {detalhe} = **{n_consultas} consultas**{cota} "
-                       f"(~{n_consultas * 4} s). Repetições na mesma hora não gastam cota.")
-        elif cota:
-            st.caption(f":material/travel_explore: 1 consulta{cota}.")
+    elif janela_modo:
+        st.caption(f":material/travel_explore: Até **{n_consultas} consultas**{cota} "
+                   f"(~{n_consultas * 5} s): explora a janela e refina perto da melhor data.")
+    elif n_consultas > 1:
+        st.caption(f":material/travel_explore: {n_rotas} rotas = **{n_consultas} consultas**{cota}.")
+    elif cota:
+        st.caption(f":material/travel_explore: 1 consulta{cota}.")
+    if provedor == "searchapi":
+        saldo = saldo_cache()
+        if saldo is not None:
+            st.caption(f":material/toll: Saldo SearchApi: **{saldo}** consultas. "
+                       "Repetir a mesma busca em 1 h não gasta cota.")
 
     buscar = st.button("Buscar passagens", type="primary", icon=":material/search:",
                        width="stretch", disabled=bool(bloqueio))
@@ -192,7 +218,7 @@ rotulo_destino = f"Qualquer destino ({regiao})" if regiao else destino_lbl[:3]
 # ------------------------------------------------------------------ busca
 if buscar:
     base = SearchParams(
-        origem=origens[0], destino=destinos[0], data_ida=datas[0],
+        origem=origens[0], destino=destinos[0], data_ida=data_ida,
         adultos=int(adultos), criancas=int(criancas),
         max_paradas=PARADAS[paradas_lbl], classe=CLASSES[classe_lbl],
     )
@@ -203,7 +229,13 @@ if buscar:
         barra.progress(i / total, text=f"Consultando {texto}  ({min(i + 1, total)}/{total})")
 
     try:
-        r = buscar_varredura(base, origens, destinos, datas, noites=noites, progresso=progresso)
+        if janela_modo:
+            r = buscar_janela(base, origens, destinos, jan_ini, jan_fim,
+                              tuple(noites_faixa) if ida_e_volta else None, orcamento,
+                              progresso=progresso)
+        else:
+            r = buscar_varredura(base, origens, destinos, [data_ida], noites=noites,
+                                 progresso=progresso)
         st.session_state["resultado"] = {
             "chave": chave_rota, "voos": r.voos, "consultas": r.consultas,
             "erros": r.erros, "interrompida": r.interrompida,
@@ -224,6 +256,7 @@ if buscar:
             st.toast(f"{falhas_gravacao} rota(s) não gravada(s) no histórico.",
                      icon=":material/warning:")
         historico_cache.clear()
+        saldo_cache.clear()
     except FlightSearchError as e:
         st.session_state["erro"] = str(e)
         st.session_state.pop("resultado", None)
@@ -300,8 +333,12 @@ elif voos.empty:
     sub1 = badge("nada encontrado", "neutral")
 elif resultado["varredura"]:
     melhor = voos.iloc[0]
-    sub1 = badge(f"{melhor['origem']} → {melhor['destino']}", "info") + \
-        f" em {data_br(melhor['data_ida'])}"
+    sub1 = badge(f"{melhor['origem']} → {melhor['destino']}", "info") + (
+        f" ida {data_br(melhor['data_ida'])[:5]}")
+    if melhor["data_volta"] and not pd.isna(melhor["data_volta"]):
+        n_noites = (date.fromisoformat(melhor["data_volta"])
+                    - date.fromisoformat(melhor["data_ida"])).days
+        sub1 += f" · volta {data_br(melhor['data_volta'])[:5]} ({n_noites} noites)"
 elif variacao is None:
     sub1 = badge("primeira busca da rota", "neutral")
 else:
@@ -370,6 +407,31 @@ def grafico_varredura(df: pd.DataFrame) -> go.Figure | None:
     varia_data = df["data_ida"].nunique() > 1
     if not (varia_rota or varia_data):
         return None
+    df = com_noites(df)
+    if not varia_rota and df["noites"].nunique() > 1:
+        g = (df.groupby(["data_ida", "data_volta", "noites"], as_index=False)["preco_brl"].min()
+             .assign(dia=lambda x: pd.to_datetime(x["data_ida"])))
+        menor = g["preco_brl"].min()
+        fig = go.Figure(go.Scatter(
+            x=g["dia"], y=g["noites"], mode="markers+text",
+            text=g["preco_brl"].map(lambda v: brl(v).replace("R$ ", "")),
+            textposition="top center", textfont=dict(size=11, color=TEXTO),
+            marker=dict(size=[26 if v == menor else 18 for v in g["preco_brl"]],
+                        color=g["preco_brl"], colorscale=[[0, VERDE], [0.5, "#F59E0B"],
+                                                          [1, "#EF4444"]],
+                        line=dict(width=[3 if v == menor else 1 for v in g["preco_brl"]],
+                                  color="#0F172A"),
+                        colorbar=dict(title="R$", thickness=10, tickprefix="R$ ")),
+            customdata=g[["data_volta"]].map(data_br),
+            hovertemplate="Ida %{x|%d/%m} · volta %{customdata[0]}<br>%{y} noites"
+                          "<br><b>R$ %{marker.color:,.0f}</b><extra></extra>",
+        ))
+        fig.update_xaxes(tickformat="%d/%m")
+        fig.update_yaxes(dtick=1, title="noites")
+        fig.update_layout(title=dict(text="Janela de férias: preço por data de ida e duração "
+                                          "(maior marcador = mais barato)",
+                                     font=dict(size=14, color="#0F172A"), x=0.01))
+        return layout_grafico(fig, 380)
     if varia_rota:
         idx = df.groupby(["origem", "destino"])["preco_brl"].idxmin()
         g = df.loc[idx].sort_values("preco_brl").head(15)
@@ -411,7 +473,7 @@ with aba_tarifas:
     if not resultado:
         estado_vazio("Nenhuma busca nesta sessão",
                      "Escolha a rota e as datas na barra lateral e clique em "
-                     "<b>Buscar passagens</b>. Use <b>Datas flexíveis</b> ou "
+                     "<b>Buscar passagens</b>. Use <b>Janela de férias</b> ou "
                      "<b>Qualquer destino</b> para achar o menor preço.")
     elif voos.empty:
         estado_vazio("Nenhum voo encontrado", "Tente outras datas ou relaxe o filtro de paradas.")
@@ -441,7 +503,8 @@ with aba_tarifas:
                            if faixa else "")
             st.html(f'<div class="kpi-sub" style="margin:-0.3rem 0 0.6rem">Avaliação do Google: '
                     f'{badge("preço " + nivel, tipo_badge)}{texto_faixa}</div>')
-        colunas = ["ida_fmt"] + (["volta_fmt"] if resultado["ida_e_volta"] else []) + [
+        tabela = com_noites(tabela)
+        colunas = ["ida_fmt"] + (["volta_fmt", "noites"] if resultado["ida_e_volta"] else []) + [
             "companhia", "rota", "paradas_badge", "duracao", "partida", "chegada",
             "preco_brl", "faixa", "url_referencia"]
         st.dataframe(
@@ -453,6 +516,7 @@ with aba_tarifas:
             column_config={
                 "ida_fmt": st.column_config.TextColumn("Ida", width="small"),
                 "volta_fmt": st.column_config.TextColumn("Volta", width="small"),
+                "noites": st.column_config.NumberColumn("Noites", width="small"),
                 "companhia": st.column_config.TextColumn("Companhia", width="medium"),
                 "rota": st.column_config.TextColumn("Rota (ida)", width="medium"),
                 "paradas_badge": st.column_config.MultiselectColumn(

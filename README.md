@@ -5,7 +5,7 @@ Busca de passagens aéreas em **BRL**, monitoramento do **histórico de preços*
 Streamlit com visual claro e moderno.
 
 - **Busca** de dados do Google Flights pela [SearchApi](https://www.searchapi.io), com a [`fast-flights`](https://github.com/AWeirdDev/fast-flights) montando as consultas. Sem chave, o app tenta o acesso direto ao Google: só ida ou ida e volta, adultos e crianças, máximo de paradas, classe econômica ou executiva.
-- **Menor preço em qualquer data ou destino**: com *Datas flexíveis* o app varre um período (30/60/90 dias) e monta um calendário de preços. Com *Qualquer destino* (por região) ou *Qualquer origem* (10 principais aeroportos do Brasil), compara as rotas. Cada varredura faz no máximo 20 consultas.
+- **Janela de férias**: informe o primeiro e o último dia disponíveis e a duração desejada (ex.: 7 a 10 noites). O app procura a combinação mais barata dentro do orçamento de consultas que você define. Primeiro espalha consultas pela janela, depois refina em torno da melhor data, testando datas vizinhas e outras durações. Também funciona com *Qualquer destino* (por região) ou *Qualquer origem* (10 principais aeroportos do Brasil). Máximo de 20 consultas por busca.
 - **Histórico automático**: cada busca é gravada como um lote; o app mostra o menor preço histórico, a média da rota e a variação em relação à busca anterior.
 - **Banco híbrido**: usa o **Supabase** quando as chaves existem e cai para **SQLite local** quando não existem, sem mudar nada no código.
 - **Mapa da rota**: distância exata e arcos reais com `pyproj.Geod(ellps="WGS84")`, desenhados com Plotly `Scattergeo`.
@@ -151,9 +151,10 @@ Se algum secret faltar, o passo correspondente é pulado com um aviso, sem falha
 1. Crie uma conta em [searchapi.io](https://www.searchapi.io) e copie a **API Key** do painel.
 2. Cadastre a chave como `SEARCHAPI_KEY` no `.env` (local) e nos Secrets do Streamlit Cloud.
 3. Cada combinação de rota e data é **1 consulta** da cota. Repetir a mesma consulta dentro de
-   1 hora usa o cache e não gasta cota. Na varredura flexível, o controle *Datas a consultar*
-   (padrão 8) define o consumo, e a barra lateral mostra o total antes de buscar.
-4. Se a chave for inválida ou a cota acabar, o app avisa e interrompe a varredura na hora.
+   1 hora usa o cache e não gasta cota. Na janela de férias, o controle *Consultas a gastar*
+   (padrão 8) define o consumo. A barra lateral mostra o total antes de buscar e o saldo da conta.
+4. Os 100 créditos do cadastro gratuito **não se renovam**. Os planos pagos têm franquia mensal.
+5. Se a chave for inválida ou a cota acabar, o app avisa e interrompe a varredura na hora.
 
 Com a SearchApi, a duração exibida inclui o tempo de conexão, e a aba de tarifas mostra a
 avaliação do Google para a rota (preço baixo, típico ou alto, com a faixa típica).
