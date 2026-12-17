@@ -1,0 +1,14 @@
+# Ambiente
+.venv/
+__pycache__/
+*.pyc
+
+# Dados locais e segredos
+data/voos.db
+.env
+.streamlit/secrets.toml
+
+# SO / IDE
+.DS_Store
+Thumbs.db
+.vscode/

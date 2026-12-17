@@ -1,0 +1,41 @@
+name: Keep Alive (Streamlit + Supabase)
+
+on:
+  schedule:
+    - cron: "0 */6 * * *" # a cada 6 horas (UTC)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      STREAMLIT_APP_URL: ${{ secrets.STREAMLIT_APP_URL }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+    steps:
+      - name: Ping no app Streamlit
+        run: |
+          if [ -z "$STREAMLIT_APP_URL" ]; then
+            echo "::warning::Secret STREAMLIT_APP_URL não configurado; pulando."
+            exit 0
+          fi
+          code=$(curl -sS -L -o /dev/null -w "%{http_code}" --max-time 60 \
+                 --retry 3 --retry-delay 10 "$STREAMLIT_APP_URL")
+          echo "Streamlit respondeu HTTP $code"
+          if [ "$code" -ge 400 ]; then exit 1; fi
+
+      - name: Consulta leve no Supabase
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_KEY" ]; then
+            echo "::warning::Secrets SUPABASE_URL/SUPABASE_KEY não configurados; pulando."
+            exit 0
+          fi
+          code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 --retry 3 \
+                 -H "apikey: $SUPABASE_KEY" \
+                 "${SUPABASE_URL%/}/rest/v1/historico_voos?select=id&limit=1")
+          echo "Supabase respondeu HTTP $code"
+          if [ "$code" -ge 400 ]; then exit 1; fi

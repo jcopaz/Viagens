@@ -1,0 +1,152 @@
+# ✈ Radar de Passagens
+
+Busca de passagens aéreas em **BRL**, monitoramento do **histórico de preços** por rota e
+**mapa geodésico** das rotas (arcos de grande círculo no elipsoide WGS84), em uma interface
+Streamlit com visual executivo escuro.
+
+- **Busca** no Google Flights via [`fast-flights`](https://github.com/AWeirdDev/fast-flights): só ida ou ida e volta, adultos e crianças, máximo de paradas, classe econômica ou executiva.
+- **Histórico automático**: cada busca é gravada como um lote; o app mostra o menor preço histórico, a média da rota e a variação em relação à busca anterior.
+- **Banco híbrido**: usa o **Supabase** quando as chaves existem e cai para **SQLite local** quando não existem, sem mudar nada no código.
+- **Mapa da rota**: distância exata e arcos reais com `pyproj.Geod(ellps="WGS84")`, desenhados com Plotly `Scattergeo`.
+- **Keep alive**: um GitHub Actions evita que o app (Streamlit Cloud) e o banco (Supabase Free) hibernem.
+
+---
+
+## Arquitetura
+
+```
+Viagens/
+├── app.py                  # Interface Streamlit (sidebar, KPIs, abas)
+├── flight_search.py        # Motor de busca (fast-flights → DataFrame limpo)
+├── database.py             # Persistência híbrida Supabase / SQLite + métricas
+├── route_map.py            # Geodésicas WGS84 + mapa Plotly
+├── config.py               # Leitura de segredos (st.secrets → .env)
+├── setup_airports.py       # Baixa a base OpenFlights → data/airports.csv
+├── schema.sql              # Tabela historico_voos para o Supabase
+├── data/
+│   ├── airports.csv        # ~6 mil aeroportos com código IATA (versionado)
+│   └── voos.db             # SQLite local (criado sob demanda, fora do Git)
+├── assets/style.css        # Cards com efeito de vidro, badges, cabeçalho, ocultação do menu
+├── .streamlit/
+│   ├── config.toml         # Tema escuro (#0E1117 / #161B22, primária #00B4D8)
+│   └── secrets.toml.example
+├── .github/workflows/keep_alive.yml
+├── .env.example
+└── requirements.txt
+```
+
+```mermaid
+flowchart LR
+    UI[app.py<br/>Streamlit] -->|SearchParams| FS[flight_search.py]
+    FS -->|fast-flights| GF[(Google Flights)]
+    FS -->|DataFrame| UI
+    UI -->|salvar_lote / historico_rota| DB[database.py]
+    DB -->|chaves presentes| SB[(Supabase<br/>Postgres)]
+    DB -->|sem chaves| SQ[(SQLite<br/>data/voos.db)]
+    UI -->|caminho IATA| RM[route_map.py<br/>pyproj WGS84]
+    RM --> AP[data/airports.csv]
+    GH[GitHub Actions<br/>a cada 6h] -.ping.-> UI
+    GH -.GET leve.-> SB
+```
+
+### Como as métricas são calculadas
+
+| Métrica | Regra |
+|---|---|
+| Menor preço atual | Menor tarifa da busca atual |
+| Menor preço histórico | Menor tarifa já gravada para a rota (origem → destino) |
+| Média da rota | Média dos **menores preços de cada busca** |
+| Variação | Menor preço da última busca vs. o da busca anterior |
+| Status vs. alvo | Preço atual (ou o histórico, se ainda não houve busca) comparado ao preço-alvo |
+
+Os preços são o **total para todos os passageiros**, como o Google Flights exibe. Em ida e volta,
+a tabela lista as opções de ida com o preço da viagem completa.
+
+---
+
+## Rodar localmente
+
+Requisitos: Python 3.11 ou 3.12.
+
+```bash
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# Linux/macOS
+source .venv/bin/activate
+
+pip install -r requirements.txt
+python setup_airports.py      # opcional: o CSV já vem no repositório
+streamlit run app.py
+```
+
+Sem nenhuma configuração o app roda em **Modo Local: SQLite**. Para usar o Supabase localmente,
+copie `.env.example` para `.env` (ou `.streamlit/secrets.toml.example` para
+`.streamlit/secrets.toml`) e preencha as chaves.
+
+> **Rede corporativa com inspeção SSL?** Rode `pip install truststore`. O `config.py` o usa
+> automaticamente para confiar nos certificados do sistema operacional.
+
+---
+
+## Supabase: criar a tabela
+
+1. Em [supabase.com](https://supabase.com), entre com o GitHub e clique em **New project** (o plano Free basta).
+2. Abra **SQL Editor → New query**, cole todo o conteúdo de [`schema.sql`](schema.sql) e clique em **Run**.
+   Isso cria a tabela `historico_voos`, o índice `(origem, destino, created_at)` e as políticas de
+   RLS que permitem só leitura e inserção com a chave pública.
+3. Em **Project Settings → API**, copie:
+   - **Project URL** → `SUPABASE_URL`
+   - **anon / publishable key** → `SUPABASE_KEY`
+
+> Use a chave **anon/publishable**, nunca a `service_role`: o app e o workflow só precisam ler e inserir.
+
+---
+
+## Deploy no Streamlit Community Cloud
+
+1. Publique este repositório no GitHub.
+2. Em [share.streamlit.io](https://share.streamlit.io) → **Create app** → escolha o repositório, branch `main` e arquivo `app.py`.
+3. Em **Advanced settings**, escolha Python 3.12 e cole em **Secrets**:
+
+   ```toml
+   SUPABASE_URL = "https://SEU-PROJETO.supabase.co"
+   SUPABASE_KEY = "sua-chave-anon-ou-publishable"
+   ```
+
+4. Clique em **Deploy**. O cabeçalho deve mostrar **Conectado: Supabase**.
+
+---
+
+## Keep alive (GitHub Actions)
+
+O workflow [`.github/workflows/keep_alive.yml`](.github/workflows/keep_alive.yml) roda a cada 6 horas
+(e também manualmente, pela aba **Actions → Run workflow**). Ele:
+
+1. faz uma requisição HTTP para a URL do app, o que evita a hibernação no Streamlit Community Cloud;
+2. faz um `GET` leve em `/rest/v1/historico_voos?select=id&limit=1`, o que evita que o projeto Free do Supabase seja pausado por inatividade.
+
+Cadastre os 3 secrets em **Settings → Secrets and variables → Actions → New repository secret**:
+
+| Secret | Valor |
+|---|---|
+| `STREAMLIT_APP_URL` | URL pública do app, ex.: `https://radar-passagens.streamlit.app` |
+| `SUPABASE_URL` | Project URL do Supabase |
+| `SUPABASE_KEY` | Chave anon/publishable do Supabase |
+
+Se algum secret faltar, o passo correspondente é pulado com um aviso, sem falhar o workflow.
+
+> O GitHub desativa workflows agendados em repositórios sem commits há 60 dias. Se isso
+> acontecer, reative o workflow na aba **Actions**.
+
+---
+
+## Limitações conhecidas
+
+- O `fast-flights` lê a página pública do Google Flights. O Google às vezes responde com uma
+  **verificação anti-robô**, mais comum em IPs de nuvem e de redes corporativas. Nesse caso o app
+  mostra o aviso e mantém o histórico e o mapa funcionando. Para buscas mais estáveis, configure o
+  secret opcional `BRIGHT_DATA_API_KEY`: a biblioteca passa então a buscar pela SERP API da
+  [Bright Data](https://brightdata.com), um serviço pago.
+- A coluna "Tempo de voo" soma a duração dos trechos de ida e não inclui o tempo de conexão.
+- Base de aeroportos: [OpenFlights](https://openflights.org/data.html) (Open Database License).

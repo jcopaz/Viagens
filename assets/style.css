@@ -1,0 +1,80 @@
+/* ===== Radar de Passagens — camada visual ===== */
+
+/* --- Aparência de produto: oculta menu, rodapé e faixa de deploy --- */
+#MainMenu, footer, [data-testid="stDecoration"], [data-testid="stStatusWidget"],
+.stAppDeployButton { display: none !important; visibility: hidden !important; }
+header[data-testid="stHeader"] { background: transparent; height: 2.25rem; }
+
+/* --- Margens enxutas --- */
+.block-container { padding-top: 1.6rem !important; padding-bottom: 2rem !important; max-width: 1440px; }
+section[data-testid="stSidebar"] .block-container,
+section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] { padding-top: 1.2rem; }
+
+/* --- Fundo com leve brilho radial --- */
+[data-testid="stAppViewContainer"] {
+  background:
+    radial-gradient(1200px 500px at 85% -10%, rgba(0,180,216,0.08), transparent 60%),
+    radial-gradient(900px 400px at -10% 110%, rgba(247,37,133,0.05), transparent 60%),
+    #0E1117;
+}
+
+/* --- Cabeçalho executivo --- */
+.hero { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem;
+        padding: 0.2rem 0 1.1rem; border-bottom: 1px solid rgba(255,255,255,0.06); margin-bottom: 1.2rem; }
+.hero h1 { font-size: 1.85rem; font-weight: 700; letter-spacing: -0.02em; margin: 0; padding: 0;
+           background: linear-gradient(90deg, #E6EDF3 0%, #90E0EF 60%, #00B4D8 100%);
+           -webkit-background-clip: text; background-clip: text; color: transparent; }
+.hero p { color: #8B98A9; margin: 0.25rem 0 0; font-size: 0.95rem; }
+.status-pill { display: inline-flex; align-items: center; gap: 0.45rem; white-space: nowrap;
+               font-size: 0.78rem; color: #C9D4E0; padding: 0.35rem 0.75rem; border-radius: 999px;
+               border: 1px solid rgba(255,255,255,0.08); background: rgba(22,27,34,0.7); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; }
+.status-dot.cloud { background: #2EC4B6; box-shadow: 0 0 10px #2EC4B6; }
+.status-dot.local { background: #FFB703; box-shadow: 0 0 10px #FFB703; }
+
+/* --- Cards KPI (glassmorphism leve) --- */
+.kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.9rem; margin-bottom: 1.1rem; }
+@media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px)  { .kpi-grid { grid-template-columns: 1fr; } }
+.kpi-card { position: relative; overflow: hidden; padding: 1rem 1.1rem 0.95rem; border-radius: 14px;
+            background: linear-gradient(145deg, rgba(30,38,50,0.72), rgba(22,27,34,0.55));
+            border: 1px solid rgba(255,255,255,0.07);
+            box-shadow: 0 8px 28px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.04);
+            backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+            transition: transform .15s ease, border-color .15s ease; }
+.kpi-card:hover { transform: translateY(-2px); border-color: rgba(0,180,216,0.35); }
+.kpi-card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 2px;
+                    background: linear-gradient(90deg, #00B4D8, transparent); opacity: .8; }
+.kpi-label { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.08em; color: #8B98A9; font-weight: 600; }
+.kpi-value { font-size: 1.65rem; font-weight: 700; color: #F0F6FC; margin: 0.35rem 0 0.45rem;
+             font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.kpi-sub { font-size: 0.78rem; color: #8B98A9; display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+
+/* --- Badges --- */
+.badge { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.14rem 0.55rem;
+         border-radius: 999px; font-size: 0.74rem; font-weight: 600; line-height: 1.35; }
+.badge.down    { color: #3DDC97; background: rgba(61,220,151,0.12); border: 1px solid rgba(61,220,151,0.35); }
+.badge.up      { color: #FF5D73; background: rgba(255,93,115,0.12); border: 1px solid rgba(255,93,115,0.35); }
+.badge.neutral { color: #A9B6C6; background: rgba(169,182,198,0.10); border: 1px solid rgba(169,182,198,0.25); }
+.badge.info    { color: #48CAE4; background: rgba(0,180,216,0.10); border: 1px solid rgba(0,180,216,0.30); }
+
+/* --- Resumo do trajeto --- */
+.trip-strip { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 0.4rem 0 0.8rem; }
+.trip-leg { padding: 0.5rem 0.8rem; border-radius: 10px; background: rgba(22,27,34,0.75);
+            border: 1px solid rgba(255,255,255,0.06); font-size: 0.85rem; color: #C9D4E0; }
+.trip-leg b { color: #F0F6FC; }
+
+/* --- Abas --- */
+.stTabs [data-baseweb="tab-list"] { gap: 0.25rem; border-bottom: 1px solid rgba(255,255,255,0.06); }
+.stTabs [data-baseweb="tab"] { padding: 0.55rem 1rem; font-weight: 600; color: #8B98A9; }
+.stTabs [aria-selected="true"] { color: #00B4D8 !important; }
+
+/* --- Sidebar --- */
+section[data-testid="stSidebar"] { border-right: 1px solid rgba(255,255,255,0.05); }
+.sidebar-brand { font-weight: 700; font-size: 1.05rem; color: #E6EDF3; letter-spacing: -0.01em; margin-bottom: 0.1rem; }
+.sidebar-caption { color: #8B98A9; font-size: 0.8rem; margin-bottom: 0.6rem; }
+
+/* --- Estado vazio --- */
+.empty-state { text-align: center; padding: 2.4rem 1rem; color: #8B98A9; border: 1px dashed rgba(255,255,255,0.1);
+               border-radius: 14px; background: rgba(22,27,34,0.4); }
+.empty-state b { color: #C9D4E0; }
