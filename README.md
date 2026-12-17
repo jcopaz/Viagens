@@ -6,7 +6,7 @@ Streamlit com visual claro e moderno.
 
 - **Busca** de dados do Google Flights pela [SearchApi](https://www.searchapi.io), com a [`fast-flights`](https://github.com/AWeirdDev/fast-flights) montando as consultas. Sem chave, o app tenta o acesso direto ao Google: só ida ou ida e volta, adultos e crianças, máximo de paradas, classe econômica ou executiva.
 - **Janela de férias**: informe o primeiro e o último dia disponíveis e a duração desejada (ex.: 7 a 10 noites). O app procura a combinação mais barata dentro do orçamento de consultas que você define. Primeiro espalha consultas pela janela, depois refina em torno da melhor data, testando datas vizinhas e outras durações. Também funciona com *Qualquer destino* (por região) ou *Qualquer origem* (10 principais aeroportos do Brasil). Máximo de 20 consultas por busca.
-- **Cidades com vários aeroportos**: São Paulo (GRU, CGH, VCP), Rio (GIG, SDU), Londres (6 aeroportos), Paris, Nova York e outras 13 cidades aparecem como um único destino. Com a SearchApi, uma única consulta cobre todos os aeroportos da cidade.
+- **Destinos por país, estado, região ou cidade**: além dos aeroportos individuais, dá para escolher Estados Unidos, Flórida, Califórnia, Caribe, Nordeste, Portugal, Espanha, Itália, Reino Unido e outros países, ou cidades com vários aeroportos (São Paulo, Orlando, Miami, Nova York, Londres, Paris…). Cada grupo tem até 10 aeroportos e custa 1 consulta. Atenção: ORL é o Orlando Executive, sem voos comerciais; para Orlando use o grupo Orlando (MCO + SFB).
 - **Mala despachada (estimativa)**: informe quantos passageiros levam mala (ex.: 1 de 4). O app soma uma taxa estimada por mala e por trecho, editável (padrão R$ 180 em voo nacional e R$ 450 em internacional), e ordena pelo total. O Google Flights não devolve a taxa real de bagagem pela API: testamos o parâmetro `checked_bags` e os preços não mudaram.
 - **Stopover**: a aba lista os programas de parada grátis ou barata (TAP em Lisboa e no Porto, Copa no Panamá, Avianca em Bogotá, Air Europa em Madri, Icelandair, Finnair, Turkish, Etihad, Qatar, Emirates e Singapore) que aparecem nas conexões da busca ou ficam no caminho da rota. O botão *Cotar* consulta o roteiro com parada como multi-destinos na companhia do programa e compara com o preço sem parada (1 ou 2 consultas).
 - **Histórico automático**: cada busca é gravada como um lote; o app mostra o menor preço histórico, a média da rota e a variação em relação à busca anterior.
@@ -166,7 +166,7 @@ O app escolhe a fonte automaticamente, nesta ordem:
 | Google direto | — | grátis | Só funciona em rede residencial; em nuvem o Google bloqueia. |
 
 - Cada combinação de rota e data é **1 consulta**. Repetir a mesma consulta dentro de 1 hora usa o cache e não gasta cota.
-- Cidades com vários aeroportos (SAO, LON…) custam 1 consulta, porque a API aceita a lista de aeroportos.
+- Grupos de aeroportos (país, estado, cidade) custam 1 consulta, porque a API aceita até 10 aeroportos por busca.
 - A barra lateral mostra o consumo antes da busca e o saldo da conta.
 - Chave inválida ou cota esgotada interrompem a busca na hora, com aviso.
 - Com a SerpApi ou a SearchApi, a duração inclui o tempo de conexão, e a aba de tarifas mostra a avaliação do Google (preço baixo, típico ou alto).

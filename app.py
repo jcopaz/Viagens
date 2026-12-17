@@ -14,7 +14,7 @@ import database as db
 from config import DATA_DIR, get_secret
 import stopover
 from flight_search import (
-    CLASSES, DESTINOS_POR_REGIAO, MAX_CONSULTAS, METROPOLES, ORIGENS_BRASIL, FlightSearchError,
+    CLASSES, DESTINOS_POR_REGIAO, LOCAIS, MAX_CONSULTAS, ORIGENS_BRASIL, FlightSearchError,
     MODO_DEMO, NOME_PROVEDOR, SearchParams, buscar_janela, buscar_varredura, provedor_ativo,
     rota_valida, saldo_api,
 )
@@ -84,15 +84,19 @@ def layout_grafico(fig: go.Figure, altura: int) -> go.Figure:
 def carregar_aeroportos() -> pd.DataFrame:
     df = pd.read_csv(DATA_DIR / "airports.csv", dtype={"iata": str})
     df["rotulo"] = df["iata"] + " - " + df["cidade"] + ", " + df["pais"]
-    # Cidades com vários aeroportos: entram no topo da lista, com as coordenadas
-    # do aeroporto principal (usadas no mapa quando ainda não há itinerário).
+    # Países, estados/regiões e cidades com vários aeroportos entram no topo da lista,
+    # com as coordenadas do aeroporto principal (usadas no mapa sem itinerário).
     coords = df.set_index("iata")
+    icones = {"país": "🌎 País", "estado": "🗺 Estado", "região": "🗺 Região",
+              "cidade": "🏙 Cidade"}
+    ordem = {"país": 0, "estado": 1, "região": 1, "cidade": 2}
     cidades = [
-        {"iata": cod, "nome": "Todos os aeroportos: " + ", ".join(aps), "cidade": cidade,
+        {"iata": cod, "nome": "Todos os aeroportos: " + ", ".join(aps), "cidade": nome,
          "pais": pais, "latitude": coords.at[aps[0], "latitude"],
          "longitude": coords.at[aps[0], "longitude"],
-         "rotulo": f"{cod} - {cidade}, {pais} · todos os aeroportos ({', '.join(aps)})"}
-        for cod, (cidade, pais, aps) in METROPOLES.items()
+         "rotulo": f"{icones[tipo]}: {nome} · {len(aps)} aeroportos ({', '.join(aps)})"}
+        for cod, (nome, pais, tipo, aps) in sorted(
+            LOCAIS.items(), key=lambda kv: (ordem[kv[1][2]], kv[1][0]))
     ]
     return pd.concat([pd.DataFrame(cidades), df], ignore_index=True)
 
@@ -109,6 +113,11 @@ def historico_cache(origem: str, destino: str) -> pd.DataFrame:
 
 aeroportos = carregar_aeroportos()
 rotulos = aeroportos["rotulo"].tolist()
+CODIGO_DO_ROTULO = dict(zip(aeroportos["rotulo"], aeroportos["iata"]))
+
+
+def nome_local(codigo: str) -> str:
+    return LOCAIS[codigo][0] if codigo in LOCAIS else codigo
 
 
 def indice(iata: str, deslocamento: int = 1) -> int:
@@ -196,8 +205,8 @@ with st.sidebar:
                                  help="Tarifa total que você considera um bom negócio.")
 
     # ---- plano de consultas
-    origens = ORIGENS_BRASIL if origem_lbl == QUALQUER_ORIGEM else [origem_lbl[:3]]
-    destinos = DESTINOS_POR_REGIAO[regiao] if regiao else [destino_lbl[:3]]
+    origens = ORIGENS_BRASIL if origem_lbl == QUALQUER_ORIGEM else [CODIGO_DO_ROTULO[origem_lbl]]
+    destinos = DESTINOS_POR_REGIAO[regiao] if regiao else [CODIGO_DO_ROTULO[destino_lbl]]
     n_rotas = sum(1 for o in origens for d in destinos if rota_valida(o, d))
     ambos_abertos = origem_lbl == QUALQUER_ORIGEM and destino_lbl == QUALQUER_DESTINO
     provedor = provedor_ativo()
@@ -256,8 +265,8 @@ with st.sidebar:
 
 # Identifica a busca pela rota escolhida: trocar origem/destino descarta o resultado anterior.
 chave_rota = (origem_lbl, destino_lbl, regiao)
-rotulo_origem = "Qualquer origem" if origem_lbl == QUALQUER_ORIGEM else origem_lbl[:3]
-rotulo_destino = f"Qualquer destino ({regiao})" if regiao else destino_lbl[:3]
+rotulo_origem = "Qualquer origem" if origem_lbl == QUALQUER_ORIGEM else nome_local(CODIGO_DO_ROTULO[origem_lbl])
+rotulo_destino = f"Qualquer destino ({regiao})" if regiao else nome_local(CODIGO_DO_ROTULO[destino_lbl])
 
 # ------------------------------------------------------------------ busca
 if buscar:

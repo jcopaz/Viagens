@@ -56,9 +56,36 @@ def _get(caminho: str, params: dict, token: str) -> list[dict]:
     return list(bruto.values()) if isinstance(bruto, dict) else list(bruto)
 
 
+def _codigos(local: str) -> list[str]:
+    """Códigos aceitos pela API: IATA de 3 letras (aeroporto ou cidade) como está; grupos
+    sem código próprio (ORLANDO, EUA, FLORIDA…) viram seus 3 aeroportos principais."""
+    if len(local) == 3:
+        return [local]
+    from flight_search import aeroportos_de  # import tardio: flight_search importa este módulo
+    return aeroportos_de(local)[:3]
+
+
 def datas_promissoras(origem: str, destino: str, inicio: date, fim: date,
                       noites: tuple[int, int] | None, token: str) -> list[Sugestao]:
-    """Ofertas em cache dentro da janela (e da faixa de noites), da mais barata à mais cara."""
+    """Ofertas em cache dentro da janela (e da faixa de noites), da mais barata à mais cara.
+    As sugestões saem com a origem/destino pedidos (o grupo, se for o caso)."""
+    pares = [(o, d) for o in _codigos(origem) for d in _codigos(destino) if o != d]
+    if len(pares) > 1:
+        juntas = [s for o, d in pares
+                  for s in _datas_rota(o, d, inicio, fim, noites, token)]
+        melhores: dict = {}
+        for sg in juntas:
+            chave = (sg.ida, sg.noites)
+            if chave not in melhores or sg.preco < melhores[chave].preco:
+                melhores[chave] = Sugestao(origem, destino, sg.ida, sg.noites, sg.preco)
+        return sorted(melhores.values(), key=lambda x: x.preco)
+    o, d = pares[0] if pares else (origem, destino)
+    return [Sugestao(origem, destino, sg.ida, sg.noites, sg.preco)
+            for sg in _datas_rota(o, d, inicio, fim, noites, token)]
+
+
+def _datas_rota(origem: str, destino: str, inicio: date, fim: date,
+                noites: tuple[int, int] | None, token: str) -> list[Sugestao]:
     n_min, n_max = noites if noites else (0, 0)
     ultima_ida = fim - timedelta(days=n_min)
     ofertas: list[dict] = []

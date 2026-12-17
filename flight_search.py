@@ -42,29 +42,72 @@ MAX_CONSULTAS = 20
 PAUSA_ENTRE_CONSULTAS = 1.0  # segundos entre consultas
 CACHE_TTL = 3600  # segundos: repetir a mesma consulta em 1 h não gasta cota
 
-# Cidades com vários aeroportos (códigos metropolitanos IATA). Uma consulta cobre todos
-# os aeroportos da cidade. Ficam de fora cidades cujo código metropolitano coincide
-# com um aeroporto real (ex.: MIA, IST, DXB), para não gerar ambiguidade.
-METROPOLES: dict[str, tuple[str, str, list[str]]] = {
-    "SAO": ("São Paulo", "Brazil", ["GRU", "CGH", "VCP"]),
-    "RIO": ("Rio de Janeiro", "Brazil", ["GIG", "SDU"]),
-    "BHZ": ("Belo Horizonte", "Brazil", ["CNF", "PLU"]),
-    "BUE": ("Buenos Aires", "Argentina", ["EZE", "AEP"]),
-    "NYC": ("Nova York", "United States", ["JFK", "EWR", "LGA"]),
-    "WAS": ("Washington", "United States", ["IAD", "DCA", "BWI"]),
-    "CHI": ("Chicago", "United States", ["ORD", "MDW"]),
-    "YTO": ("Toronto", "Canada", ["YYZ", "YTZ"]),
-    "LON": ("Londres", "United Kingdom", ["LHR", "LGW", "STN", "LTN", "LCY", "SEN"]),
-    "PAR": ("Paris", "France", ["CDG", "ORY", "BVA"]),
-    "MIL": ("Milão", "Italy", ["MXP", "LIN", "BGY"]),
-    "ROM": ("Roma", "Italy", ["FCO", "CIA"]),
-    "STO": ("Estocolmo", "Sweden", ["ARN", "BMA"]),
-    "MOW": ("Moscou", "Russia", ["SVO", "DME", "VKO"]),
-    "TYO": ("Tóquio", "Japan", ["HND", "NRT"]),
-    "OSA": ("Osaka", "Japan", ["KIX", "ITM"]),
-    "SEL": ("Seul", "South Korea", ["ICN", "GMP"]),
-    "BJS": ("Pequim", "China", ["PEK", "PKX"]),
+# Locais com vários aeroportos: países, estados/regiões e cidades. Uma consulta cobre
+# todos os aeroportos do grupo (a API aceita até 10, separados por vírgula).
+# Chave: código metropolitano IATA de 3 letras (SAO, LON…) quando existe; senão um nome
+# em maiúsculas com 4+ letras (ORLANDO, FLORIDA…), para não colidir com aeroportos reais.
+# Valor: (nome, país, tipo, aeroportos), com o aeroporto mais representativo primeiro.
+LOCAIS: dict[str, tuple[str, str, str, list[str]]] = {
+    # países
+    "ESTADOS_UNIDOS": ("Estados Unidos", "United States", "país",
+            ["MIA", "MCO", "JFK", "EWR", "FLL", "ATL", "LAX", "IAH", "DFW", "ORD"]),
+    "CANADA": ("Canadá", "Canada", "país", ["YYZ", "YUL", "YVR", "YYC", "YOW"]),
+    "MEXICO": ("México", "Mexico", "país", ["MEX", "CUN", "GDL", "SJD", "PVR", "MTY"]),
+    "ARGENTINA": ("Argentina", "Argentina", "país",
+                  ["EZE", "AEP", "BRC", "MDZ", "COR", "IGR", "USH", "FTE"]),
+    "CHILE": ("Chile", "Chile", "país", ["SCL", "PUQ", "PMC", "CJC", "IQQ", "ANF"]),
+    "PORTUGAL": ("Portugal", "Portugal", "país", ["LIS", "OPO", "FAO", "FNC", "PDL"]),
+    "ESPANHA": ("Espanha", "Spain", "país",
+                ["MAD", "BCN", "AGP", "PMI", "VLC", "SVQ", "BIO", "ALC", "IBZ", "TFS"]),
+    "FRANCA": ("França", "France", "país",
+               ["CDG", "ORY", "NCE", "LYS", "MRS", "BOD", "TLS", "NTE"]),
+    "ITALIA": ("Itália", "Italy", "país",
+               ["FCO", "MXP", "LIN", "VCE", "NAP", "BLQ", "FLR", "PSA", "CTA", "BGY"]),
+    "REINO_UNIDO": ("Reino Unido", "United Kingdom", "país",
+                    ["LHR", "LGW", "STN", "LTN", "LCY", "MAN", "EDI", "BHX", "GLA", "BRS"]),
+    "ALEMANHA": ("Alemanha", "Germany", "país", ["FRA", "MUC", "DUS", "HAM", "STR", "CGN"]),
+    "JAPAO": ("Japão", "Japan", "país", ["HND", "NRT", "KIX", "ITM", "CTS", "FUK", "OKA", "NGO"]),
+    "BRASIL": ("Brasil", "Brazil", "país",
+               ["GRU", "GIG", "BSB", "SSA", "REC", "FOR", "POA", "CWB", "CNF", "FLN"]),
+    # estados e regiões
+    "FLORIDA": ("Flórida", "United States", "estado",
+                ["MIA", "MCO", "FLL", "TPA", "PBI", "RSW", "JAX", "SFB", "EYW"]),
+    "CALIFORNIA": ("Califórnia", "United States", "estado",
+                   ["LAX", "SFO", "SAN", "SJC", "OAK", "SNA", "BUR", "SMF", "ONT"]),
+    "CARIBE": ("Caribe", "Caribe", "região",
+               ["CUN", "PUJ", "SDQ", "MBJ", "NAS", "AUA", "CUR", "SJU", "HAV", "SXM"]),
+    "NORDESTE": ("Nordeste", "Brazil", "região",
+                 ["SSA", "REC", "FOR", "NAT", "MCZ", "JPA", "AJU", "SLZ", "THE", "BPS"]),
+    # cidades
+    "SAO": ("São Paulo", "Brazil", "cidade", ["GRU", "CGH", "VCP"]),
+    "RIO": ("Rio de Janeiro", "Brazil", "cidade", ["GIG", "SDU"]),
+    "BHZ": ("Belo Horizonte", "Brazil", "cidade", ["CNF", "PLU"]),
+    "BUE": ("Buenos Aires", "Argentina", "cidade", ["EZE", "AEP"]),
+    "NYC": ("Nova York", "United States", "cidade", ["JFK", "EWR", "LGA"]),
+    "ORLANDO": ("Orlando", "United States", "cidade", ["MCO", "SFB"]),
+    "MIAMI": ("Miami", "United States", "cidade", ["MIA", "FLL"]),
+    "SAN_FRANCISCO": ("San Francisco", "United States", "cidade", ["SFO", "OAK", "SJC"]),
+    "WAS": ("Washington", "United States", "cidade", ["IAD", "DCA", "BWI"]),
+    "CHI": ("Chicago", "United States", "cidade", ["ORD", "MDW"]),
+    "YTO": ("Toronto", "Canada", "cidade", ["YYZ", "YTZ"]),
+    "LON": ("Londres", "United Kingdom", "cidade", ["LHR", "LGW", "STN", "LTN", "LCY", "SEN"]),
+    "PAR": ("Paris", "France", "cidade", ["CDG", "ORY", "BVA"]),
+    "MIL": ("Milão", "Italy", "cidade", ["MXP", "LIN", "BGY"]),
+    "ROM": ("Roma", "Italy", "cidade", ["FCO", "CIA"]),
+    "STO": ("Estocolmo", "Sweden", "cidade", ["ARN", "BMA"]),
+    "MOW": ("Moscou", "Russia", "cidade", ["SVO", "DME", "VKO"]),
+    "ISTAMBUL": ("Istambul", "Turkey", "cidade", ["IST", "SAW"]),
+    "DUBAI": ("Dubai", "United Arab Emirates", "cidade", ["DXB", "DWC"]),
+    "BANGKOK": ("Bangkok", "Thailand", "cidade", ["BKK", "DMK"]),
+    "XANGAI": ("Xangai", "China", "cidade", ["PVG", "SHA"]),
+    "TYO": ("Tóquio", "Japan", "cidade", ["HND", "NRT"]),
+    "OSA": ("Osaka", "Japan", "cidade", ["KIX", "ITM"]),
+    "SEL": ("Seul", "South Korea", "cidade", ["ICN", "GMP"]),
+    "BJS": ("Pequim", "China", "cidade", ["PEK", "PKX"]),
 }
+# Compatibilidade: {chave: (nome, país, aeroportos)}
+METROPOLES: dict[str, tuple[str, str, list[str]]] = {
+    k: (nome, pais, aps) for k, (nome, pais, _, aps) in LOCAIS.items()}
 
 
 def aeroportos_de(codigo: str) -> list[str]:
@@ -81,7 +124,7 @@ ORIGENS_BRASIL = ["SAO", "RIO", "BSB", "BHZ", "SSA", "REC", "FOR", "POA", "CWB"]
 DESTINOS_POR_REGIAO = {
     "Brasil": ["RIO", "SAO", "BSB", "SSA", "REC", "FOR", "POA", "CWB", "BHZ", "FLN", "NAT", "MCZ"],
     "América do Sul": ["BUE", "SCL", "MVD", "LIM", "BOG", "ASU", "UIO", "BRC"],
-    "América do Norte e Caribe": ["MIA", "MCO", "NYC", "LAX", "CUN", "PUJ", "MEX", "YTO"],
+    "América do Norte e Caribe": ["MIAMI", "ORLANDO", "NYC", "LAX", "CUN", "PUJ", "MEX", "YTO"],
     "Europa": ["LIS", "OPO", "MAD", "BCN", "PAR", "ROM", "LON", "AMS", "FRA", "MIL"],
 }
 
@@ -118,8 +161,9 @@ class SearchParams:
     classe: str = "economy"  # "economy" | "business"
 
     def validar(self) -> None:
-        if len(self.origem) != 3 or len(self.destino) != 3:
-            raise FlightSearchError("Informe origem e destino com código IATA de 3 letras.")
+        for local in (self.origem, self.destino):
+            if local not in LOCAIS and len(local) != 3:
+                raise FlightSearchError(f"Local desconhecido: {local}.")
         if not rota_valida(self.origem, self.destino):
             raise FlightSearchError("Origem e destino precisam ser diferentes.")
         if self.data_ida < date.today():
