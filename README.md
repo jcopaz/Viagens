@@ -25,6 +25,8 @@ Viagens/
 ├── database.py             # Persistência híbrida Supabase / SQLite + métricas
 ├── route_map.py            # Geodésicas WGS84 + mapa Plotly
 ├── stopover.py             # Programas de stopover, candidatos por rota e cotação multi-destinos
+├── demo.py                 # Modo demonstração (tarifas simuladas)
+├── exploracao.py           # Exploração grátis de datas (Travelpayouts)
 ├── config.py               # Leitura de segredos (st.secrets → .env)
 ├── setup_airports.py       # Baixa a base OpenFlights → data/airports.csv
 ├── schema.sql              # Tabela historico_voos para o Supabase
@@ -117,12 +119,13 @@ copie `.env.example` para `.env` (ou `.streamlit/secrets.toml.example` para
    ```toml
    SUPABASE_URL = "https://SEU-PROJETO.supabase.co"
    SUPABASE_KEY = "sua-chave-anon-ou-publishable"
-   SEARCHAPI_KEY = "sua-chave-da-searchapi"
+   SERPAPI_KEY = "sua-chave-da-serpapi"
+   TRAVELPAYOUTS_TOKEN = "seu-token-travelpayouts"   # opcional
    ```
 
-4. Clique em **Deploy**. O cabeçalho deve mostrar **Fonte: SearchApi** e **Conectado: Supabase**.
+4. Clique em **Deploy**. O cabeçalho deve mostrar **Fonte: SerpApi** e **Conectado: Supabase**.
 
-> Sem `SEARCHAPI_KEY` o app tenta acessar o Google Flights diretamente, e o Google bloqueia
+> Sem `SERPAPI_KEY`/`SEARCHAPI_KEY` o app tenta acessar o Google Flights diretamente, e o Google bloqueia
 > servidores de nuvem com uma verificação anti-robô. No Streamlit Cloud a chave é necessária.
 
 ---
@@ -150,18 +153,23 @@ Se algum secret faltar, o passo correspondente é pulado com um aviso, sem falha
 
 ---
 
-## Fonte dos dados: SearchApi
+## Fontes de dados
 
-1. Crie uma conta em [searchapi.io](https://www.searchapi.io) e copie a **API Key** do painel.
-2. Cadastre a chave como `SEARCHAPI_KEY` no `.env` (local) e nos Secrets do Streamlit Cloud.
-3. Cada combinação de rota e data é **1 consulta** da cota. Repetir a mesma consulta dentro de
-   1 hora usa o cache e não gasta cota. Na janela de férias, o controle *Consultas a gastar*
-   (padrão 8) define o consumo. A barra lateral mostra o total antes de buscar e o saldo da conta.
-4. Os 100 créditos do cadastro gratuito **não se renovam**. Os planos pagos têm franquia mensal.
-5. Se a chave for inválida ou a cota acabar, o app avisa e interrompe a varredura na hora.
+O app escolhe a fonte automaticamente, nesta ordem:
 
-Com a SearchApi, a duração exibida inclui o tempo de conexão, e a aba de tarifas mostra a
-avaliação do Google para a rota (preço baixo, típico ou alto, com a faixa típica).
+| Fonte | Secret | Custo | Uso |
+|---|---|---|---|
+| **Modo demonstração** | interruptor na barra lateral | grátis | Tarifas simuladas, realistas e determinísticas, para testar o app. Não entram no histórico. |
+| **SerpApi** | `SERPAPI_KEY` | 250 buscas/mês grátis | Dados do Google Flights. Fonte principal recomendada. |
+| **SearchApi** | `SEARCHAPI_KEY` | 100 créditos únicos no cadastro | Mesmos dados. Alternativa ou reserva. |
+| **Travelpayouts** | `TRAVELPAYOUTS_TOKEN` | grátis (afiliado) | Só na janela de férias: explora todas as datas de graça (preços do cache da Aviasales, aproximados) e a API paga confirma só as 3 melhores. |
+| Google direto | — | grátis | Só funciona em rede residencial; em nuvem o Google bloqueia. |
+
+- Cada combinação de rota e data é **1 consulta**. Repetir a mesma consulta dentro de 1 hora usa o cache e não gasta cota.
+- Cidades com vários aeroportos (SAO, LON…) custam 1 consulta, porque a API aceita a lista de aeroportos.
+- A barra lateral mostra o consumo antes da busca e o saldo da conta.
+- Chave inválida ou cota esgotada interrompem a busca na hora, com aviso.
+- Com a SerpApi ou a SearchApi, a duração inclui o tempo de conexão, e a aba de tarifas mostra a avaliação do Google (preço baixo, típico ou alto).
 
 ## Limitações conhecidas
 

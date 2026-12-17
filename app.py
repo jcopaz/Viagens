@@ -11,11 +11,12 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import database as db
+from config import DATA_DIR, get_secret
 import stopover
-from config import DATA_DIR
 from flight_search import (
     CLASSES, DESTINOS_POR_REGIAO, MAX_CONSULTAS, METROPOLES, ORIGENS_BRASIL, FlightSearchError,
-    SearchParams, buscar_janela, buscar_varredura, provedor_ativo, rota_valida, saldo_searchapi,
+    MODO_DEMO, NOME_PROVEDOR, SearchParams, buscar_janela, buscar_varredura, provedor_ativo,
+    rota_valida, saldo_api,
 )
 from route_map import distancia_total_km, figura_rota
 
@@ -97,8 +98,8 @@ def carregar_aeroportos() -> pd.DataFrame:
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def saldo_cache() -> int | None:
-    return saldo_searchapi()
+def saldo_cache(provedor: str) -> int | None:
+    return saldo_api(provedor)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -119,6 +120,11 @@ def indice(iata: str, deslocamento: int = 1) -> int:
 with st.sidebar:
     st.html('<div class="sidebar-brand">✈ Radar de Passagens</div>'
             '<div class="sidebar-caption">Tarifas em BRL via Google Flights</div>')
+    modo_demo = st.toggle(
+        "Modo demonstração", value=False,
+        help="Tarifas simuladas (realistas, mas não reais) para testar o app sem gastar "
+             "consultas. Os resultados não entram no histórico.")
+    MODO_DEMO.set(modo_demo)
 
     secao("Rota")
     origem_lbl = st.selectbox("Origem", [QUALQUER_ORIGEM, *rotulos], index=indice("SAO"),
@@ -196,6 +202,8 @@ with st.sidebar:
     ambos_abertos = origem_lbl == QUALQUER_ORIGEM and destino_lbl == QUALQUER_DESTINO
     provedor = provedor_ativo()
 
+    api_paga = provedor in ("serpapi", "searchapi")
+    exploracao_gratis = janela_modo and api_paga and bool(get_secret("TRAVELPAYOUTS_TOKEN"))
     orcamento = n_rotas
     if janela_modo and not ambos_abertos and 0 < n_rotas < MAX_CONSULTAS:
         orcamento = st.slider(
@@ -217,9 +225,15 @@ with st.sidebar:
     elif n_consultas > MAX_CONSULTAS:
         bloqueio = f"{n_consultas} consultas: o máximo é {MAX_CONSULTAS}. Reduza a busca."
 
-    cota = " da cota da SearchApi" if provedor == "searchapi" else ""
+    cota = f" da cota da {NOME_PROVEDOR[provedor]}" if api_paga else ""
     if bloqueio:
         st.warning(bloqueio, icon=":material/info:")
+    elif provedor == "demo":
+        st.caption(f":material/science: Modo demonstração: {n_consultas} consulta(s) "
+                   "simulada(s), sem custo.")
+    elif exploracao_gratis:
+        st.caption(":material/travel_explore: Exploração **grátis** da janela (Travelpayouts) "
+                   f"+ até **{min(n_consultas, 3)} consultas**{cota} para confirmar o preço real.")
     elif janela_modo:
         st.caption(f":material/travel_explore: Até **{n_consultas} consultas**{cota} "
                    f"(~{n_consultas * 5} s): explora a janela e refina perto da melhor data.")
@@ -228,12 +242,13 @@ with st.sidebar:
     elif cota:
         st.caption(f":material/travel_explore: 1 consulta{cota}.")
     if provedor == "direto":
-        st.warning("**SEARCHAPI_KEY não configurada.** Sem ela o Google costuma bloquear as "
-                   "buscas. No Streamlit Cloud: Settings → Secrets.", icon=":material/key_off:")
-    if provedor == "searchapi":
-        saldo = saldo_cache()
+        st.warning("**Nenhuma API configurada** (SERPAPI_KEY ou SEARCHAPI_KEY). Sem ela o Google "
+                   "costuma bloquear as buscas. Use o modo demonstração para testar.",
+                   icon=":material/key_off:")
+    if api_paga:
+        saldo = saldo_cache(provedor)
         if saldo is not None:
-            st.caption(f":material/toll: Saldo SearchApi: **{saldo}** consultas. "
+            st.caption(f":material/toll: Saldo {NOME_PROVEDOR[provedor]}: **{saldo}** consultas. "
                        "Repetir a mesma busca em 1 h não gasta cota.")
 
     buscar = st.button("Buscar passagens", type="primary", icon=":material/search:",
@@ -268,6 +283,7 @@ if buscar:
                                  progresso=progresso)
         st.session_state["resultado"] = {
             "chave": chave_rota, "voos": r.voos, "consultas": r.consultas, "base": base,
+            "explorados": r.explorados, "demo": provedor == "demo",
             "erros": r.erros, "interrompida": r.interrompida,
             "varredura": n_consultas > 1, "ida_e_volta": ida_e_volta,
             "adultos": int(adultos), "criancas": int(criancas),
@@ -276,7 +292,8 @@ if buscar:
         if r.voos.empty and r.erros:
             st.session_state["erro"] = r.erros[-1]
         falhas_gravacao = 0
-        for (o, d), grupo in r.voos.groupby(["origem", "destino"]):
+        gravar = r.voos if provedor != "demo" else r.voos.iloc[0:0]  # simulado não vai ao histórico
+        for (o, d), grupo in gravar.groupby(["origem", "destino"]):
             try:
                 db.salvar_lote(grupo, origem=o, destino=d, data_ida=grupo["data_ida"].iloc[0],
                                data_volta=None, adultos=int(adultos), criancas=int(criancas))
@@ -339,10 +356,8 @@ if db.backend_ativo() == "supabase":
     status = '<span class="status-dot cloud"></span>Conectado: Supabase'
 else:
     status = '<span class="status-dot local"></span>Modo Local: SQLite'
-fonte = {
-    "searchapi": '<span class="status-dot cloud"></span>Fonte: SearchApi',
-    "brightdata": '<span class="status-dot cloud"></span>Fonte: Bright Data',
-}.get(provedor, '<span class="status-dot local"></span>Fonte: Google direto')
+cor_fonte = "cloud" if provedor in ("serpapi", "searchapi", "brightdata") else "local"
+fonte = (f'<span class="status-dot {cor_fonte}"></span>Fonte: {NOME_PROVEDOR[provedor]}')
 st.html(f"""
 <div class="hero">
   <div>
@@ -355,6 +370,9 @@ st.html(f"""
   </div>
 </div>""")
 
+if provedor == "demo":
+    st.info("**Modo demonstração:** preços simulados para testar o app. Não são tarifas reais "
+            "e não entram no histórico.", icon=":material/science:")
 if st.session_state.get("erro"):
     st.error(st.session_state["erro"], icon=":material/error:")
 if resultado and resultado["interrompida"] and not voos.empty:
@@ -546,7 +564,10 @@ with aba_tarifas:
         pmin, pmax = float(tabela["preco_brl"].min()), float(tabela["preco_brl"].max())
 
         st.caption(
-            f"{len(tabela)} itinerários em {resultado['consultas']} consulta(s) · "
+            ("SIMULADO · " if resultado.get("demo") else "")
+            + (f"{resultado['explorados']} datas exploradas grátis · "
+               if resultado.get("explorados") else "")
+            + f"{len(tabela)} itinerários em {resultado['consultas']} consulta(s) · "
             f"{resultado['adultos']} adulto(s)"
             + (f", {resultado['criancas']} criança(s)" if resultado["criancas"] else "")
             + f" · {'ida e volta' if resultado['ida_e_volta'] else 'só ida'} · preço total em BRL"
@@ -742,8 +763,9 @@ with aba_stop:
                 },
             )
 
-            if provedor != "searchapi":
-                st.info("A cotação com stopover usa a SearchApi (configure SEARCHAPI_KEY).",
+            if provedor not in ("serpapi", "searchapi", "demo"):
+                st.info("A cotação com stopover usa a SerpApi ou a SearchApi (ou o modo "
+                        "demonstração).",
                         icon=":material/key_off:")
             elif melhor is None:
                 st.info("Faça uma busca: a cotação usa as datas da melhor opção encontrada.",
@@ -768,7 +790,9 @@ with aba_stop:
                                             value=min(3, limite))
                 base_conhecida = pd.notna(linha["preco_base"])
                 custo = 1 if base_conhecida else 2
-                if c3.button(f"Cotar ({custo} consulta{'s' if custo > 1 else ''})",
+                rotulo_cotar = ("Cotar (sem custo)" if provedor == "demo"
+                                else f"Cotar ({custo} consulta{'s' if custo > 1 else ''})")
+                if c3.button(rotulo_cotar,
                              type="primary", icon=":material/request_quote:", width="stretch"):
                     base_cot = replace(resultado["base"], origem=melhor["origem"],
                                        destino=melhor["destino"], data_ida=ida, data_volta=volta)

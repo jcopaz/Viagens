@@ -1,9 +1,10 @@
 """Motor de busca de passagens (dados do Google Flights), em BRL.
 
 Provedores, em ordem de preferência:
-1. SearchApi (https://searchapi.io), se SEARCHAPI_KEY estiver configurada. Funciona em
-   servidores de nuvem como o Streamlit Cloud.
-2. Acesso direto via fast-flights (opcionalmente pela Bright Data). Funciona em redes
+0. Modo demonstração (ativado na interface): tarifas simuladas, sem custo.
+1. SerpApi (https://serpapi.com), se SERPAPI_KEY estiver configurada (250 buscas/mês grátis).
+2. SearchApi (https://searchapi.io), se SEARCHAPI_KEY estiver configurada.
+3. Acesso direto via fast-flights (opcionalmente pela Bright Data). Funciona em redes
    residenciais, mas o Google costuma exigir verificação anti-robô em IPs de nuvem.
 
 Retorna um DataFrame limpo, uma linha por itinerário, ordenado pelo menor preço.
@@ -12,7 +13,9 @@ Falhas viram `FlightSearchError` com mensagem pronta para a interface.
 
 from __future__ import annotations
 
+import json
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Callable
@@ -22,12 +25,17 @@ import requests
 from fast_flights import FlightQuery, FlightsNotFound, Passengers, create_query
 from fast_flights import fetch_flights_html
 from fast_flights.integrations.searchapi import BASE_URL as SEARCHAPI_URL
-from fast_flights.integrations.searchapi import params_from_query, to_result_model
 from fast_flights.parser import parse
 
 from config import get_secret
 
 CLASSES = {"Econômica": "economy", "Executiva": "business"}
+
+# Modo demonstração: definido pela interface a cada execução (por sessão/thread).
+MODO_DEMO: ContextVar[bool] = ContextVar("modo_demo", default=False)
+SERPAPI_URL = "https://serpapi.com/search.json"
+NOME_PROVEDOR = {"demo": "Dados simulados", "serpapi": "SerpApi", "searchapi": "SearchApi",
+                 "brightdata": "Bright Data", "direto": "Google direto"}
 
 # Varredura (datas flexíveis / qualquer origem / qualquer destino)
 MAX_CONSULTAS = 20
@@ -125,7 +133,11 @@ class SearchParams:
 
 
 def provedor_ativo() -> str:
-    """'searchapi', 'brightdata' ou 'direto'."""
+    """'demo', 'serpapi', 'searchapi', 'brightdata' ou 'direto'."""
+    if MODO_DEMO.get():
+        return "demo"
+    if get_secret("SERPAPI_KEY"):
+        return "serpapi"
     if get_secret("SEARCHAPI_KEY"):
         return "searchapi"
     if get_secret("BRIGHT_DATA_API_KEY"):
@@ -190,71 +202,139 @@ def _montar_df(linhas: list[dict], p: SearchParams) -> pd.DataFrame:
     )
 
 
-# ------------------------------------------------------------------ SearchApi
-def _data_hora(data_iso: str, hora: str) -> str:
+# ------------------------------------------------------------------ APIs (SerpApi / SearchApi)
+def _data_hora(aeroporto: dict) -> str:
+    """'dd/mm HH:MM' a partir de {'date','time'} (SearchApi) ou {'time': 'AAAA-MM-DD HH:MM'} (SerpApi)."""
+    data_iso, hora = aeroporto.get("date", ""), str(aeroporto.get("time", ""))
+    if not data_iso and " " in hora:
+        data_iso, hora = hora.split(" ", 1)
     try:
         return f"{date.fromisoformat(data_iso):%d/%m} {hora}".strip()
     except (TypeError, ValueError):
         return hora or "—"
 
 
-def requisitar_searchapi(params: dict) -> dict | None:
-    """Chama a SearchApi; devolve o JSON, None se não houver resultados, ou levanta erro."""
+def requisitar_api(provedor: str, params: dict) -> dict | None:
+    """Chama SerpApi ou SearchApi; devolve o JSON, None se não houver resultados, ou levanta erro."""
+    nome = NOME_PROVEDOR[provedor]
+    chave_env = "SERPAPI_KEY" if provedor == "serpapi" else "SEARCHAPI_KEY"
+    url = SERPAPI_URL if provedor == "serpapi" else SEARCHAPI_URL
     try:
-        resp = requests.get(SEARCHAPI_URL, params=params, timeout=60)
+        resp = requests.get(url, params={**params, "api_key": get_secret(chave_env)}, timeout=60)
     except requests.RequestException as e:
-        raise FlightSearchError(
-            f"Não foi possível conectar à SearchApi ({type(e).__name__})."
-        ) from e
+        raise FlightSearchError(f"Não foi possível conectar à {nome} ({type(e).__name__}).") from e
 
     try:
         dados = resp.json()
     except ValueError:
         dados = {}
-    erro = dados.get("error") if isinstance(dados, dict) else None
-    if resp.status_code == 401:
-        raise FlightSearchError("SearchApi: chave inválida. Confira o secret SEARCHAPI_KEY.",
-                                fatal=True)
-    if resp.status_code == 429:
+    erro = str(dados.get("error") or "") if isinstance(dados, dict) else ""
+    baixo = erro.lower()
+    if resp.status_code == 401 or "invalid api key" in baixo:
+        raise FlightSearchError(f"{nome}: chave inválida. Confira o secret {chave_env}.", fatal=True)
+    if resp.status_code == 429 or "run out of searches" in baixo or "limit" in baixo:
         raise FlightSearchError(
-            "SearchApi: cota de consultas esgotada ou limite por minuto atingido. "
-            "Veja o consumo no painel da SearchApi.", fatal=True)
-    if erro and "result" in str(erro).lower():
+            f"{nome}: cota de consultas esgotada ou limite por hora atingido. "
+            f"Veja o consumo no painel da {nome}.", fatal=True)
+    if "result" in baixo:
         return None  # "sem resultados" para a rota/data
     if resp.status_code >= 400 or erro:
-        raise FlightSearchError(f"SearchApi: {erro or f'HTTP {resp.status_code}'}")
+        raise FlightSearchError(f"{nome}: {erro or f'HTTP {resp.status_code}'}")
     return dados
 
 
-def _buscar_searchapi(p: SearchParams, query, chave: str) -> pd.DataFrame:
-    params = params_from_query(query, chave)
-    # SearchApi aceita até 10 aeroportos separados por vírgula: a cidade inteira em 1 consulta.
-    params["departure_id"] = ",".join(aeroportos_de(p.origem))
-    params["arrival_id"] = ",".join(aeroportos_de(p.destino))
-    dados = requisitar_searchapi(params)
+# Compatibilidade com o nome antigo
+def requisitar_searchapi(params: dict) -> dict | None:
+    return requisitar_api("searchapi", params)
+
+
+_PARADAS_API = {
+    "searchapi": {None: "any", 0: "nonstop", 1: "one_stop_or_fewer", 2: "two_stops_or_fewer"},
+    "serpapi": {None: 0, 0: 1, 1: 2, 2: 3},
+}
+
+
+def params_api(provedor: str, *, passageiros: SearchParams) -> dict:
+    """Parâmetros comuns (moeda, idioma, passageiros, classe) no dialeto de cada API."""
+    p = passageiros
+    comum = {"engine": "google_flights", "currency": "BRL",
+             "adults": p.adultos, "children": p.criancas}
+    if provedor == "serpapi":
+        return {**comum, "hl": "en", "gl": "br",
+                "travel_class": 3 if p.classe == "business" else 1}
+    return {**comum, "hl": "pt-BR",
+            "travel_class": "business" if p.classe == "business" else "economy"}
+
+
+def params_multi(provedor: str, base: SearchParams, trechos: list[tuple[str, str, date]],
+                 cia: str | None = None) -> dict:
+    """Busca multi-destinos (stopover). `trechos`: (origem, destino, data) com códigos já expandidos."""
+    chave_data = "date" if provedor == "serpapi" else "outbound_date"
+    legs = [{"departure_id": o, "arrival_id": d, chave_data: dt.isoformat()} for o, d, dt in trechos]
+    params = {**params_api(provedor, passageiros=base), "multi_city_json": json.dumps(legs)}
+    if provedor == "serpapi":
+        params["type"] = 3
+        if cia:
+            params["include_airlines"] = cia
+    else:
+        params["flight_type"] = "multi_city"
+        if cia:
+            params["included_airlines"] = cia
+    return params
+
+
+def menor_preco_api(dados: dict | None) -> float | None:
+    if not dados:
+        return None
+    precos = [f.get("price") for f in dados.get("best_flights", []) + dados.get("other_flights", [])]
+    precos = [x for x in precos if x]
+    return float(min(precos)) if precos else None
+
+
+def _buscar_api(provedor: str, p: SearchParams, url_google: str) -> pd.DataFrame:
+    params = {
+        **params_api(provedor, passageiros=p),
+        # Até 10 aeroportos separados por vírgula: a cidade inteira em 1 consulta.
+        "departure_id": ",".join(aeroportos_de(p.origem)),
+        "arrival_id": ",".join(aeroportos_de(p.destino)),
+        "outbound_date": p.data_ida.isoformat(),
+        "stops": _PARADAS_API[provedor].get(p.max_paradas, _PARADAS_API[provedor][None]),
+    }
+    if p.data_volta:
+        params["return_date"] = p.data_volta.isoformat()
+    if provedor == "serpapi":
+        params["type"] = 1 if p.data_volta else 2
+    else:
+        params["flight_type"] = "round_trip" if p.data_volta else "one_way"
+
+    dados = requisitar_api(provedor, params)
     if dados is None:
         return pd.DataFrame(columns=COLUNAS)
 
-    resultado = to_result_model(dados)
     linhas = []
-    for voo in resultado.flights:
-        seg = voo.segments
-        if not seg or not voo.price or voo.price <= 0:
+    for it in dados.get("best_flights", []) + dados.get("other_flights", []):
+        seg = it.get("flights") or []
+        preco = it.get("price")
+        if not seg or not preco or preco <= 0:
             continue
         linhas.append(_linha(
-            p, query.url(),
-            companhias=[s.airline for s in seg],
-            aeroportos=[seg[0].departure.code] + [s.arrival.code for s in seg],
-            minutos=int(voo.duration_min or sum(s.duration_min or 0 for s in seg)),
-            partida=_data_hora(seg[0].departure.date, seg[0].departure.time),
-            chegada=_data_hora(seg[-1].arrival.date, seg[-1].arrival.time),
-            preco=voo.price,
+            p, url_google,
+            companhias=[s.get("airline", "") for s in seg],
+            aeroportos=[seg[0]["departure_airport"].get("id", "?")]
+                       + [s["arrival_airport"].get("id", "?") for s in seg],
+            minutos=int(it.get("total_duration") or sum(s.get("duration") or 0 for s in seg)),
+            partida=_data_hora(seg[0]["departure_airport"]),
+            chegada=_data_hora(seg[-1]["arrival_airport"]),
+            preco=preco,
         ))
 
     df = _montar_df(linhas, p)
-    pi = resultado.price_insights
-    df.attrs["nivel_preco"] = NIVEL_PRECO.get(pi.price_level or "", None)
-    df.attrs["faixa_tipica"] = pi.typical_price_range
+    pi = dados.get("price_insights") or {}
+    faixa = pi.get("typical_price_range")
+    if isinstance(faixa, dict):
+        faixa = (faixa.get("low_price"), faixa.get("high_price"))
+    df.attrs["nivel_preco"] = NIVEL_PRECO.get(pi.get("price_level") or "", None)
+    df.attrs["faixa_tipica"] = tuple(faixa) if faixa and None not in faixa else None
     return df
 
 
@@ -339,8 +419,12 @@ def buscar_voos(p: SearchParams) -> pd.DataFrame:
         return em_cache[1].copy()
 
     query = _montar_query(p)
-    if provedor == "searchapi":
-        df = _buscar_searchapi(p, query, get_secret("SEARCHAPI_KEY"))
+    if provedor == "demo":
+        import demo  # import tardio: demo depende deste módulo
+
+        return demo.gerar(p, query.url())  # simulado: sem cache
+    if provedor in ("serpapi", "searchapi"):
+        df = _buscar_api(provedor, p, query.url())
     else:
         df = _buscar_direto(p, query)
 
@@ -364,6 +448,7 @@ class ResultadoVarredura:
     consultas: int
     erros: list[str]
     interrompida: bool  # parou por erro fatal (bloqueio, chave, cota)
+    explorados: int = 0  # datas avaliadas de graça na exploração (Travelpayouts)
 
 
 def buscar_varredura(
@@ -403,24 +488,32 @@ def buscar_varredura(
             erros.append(f"{o} → {d} em {dt:%d/%m}: {e}")
             if e.fatal:
                 return ResultadoVarredura(_juntar(partes), i + 1, erros, True)
-        if i < len(combos) - 1:
+        if i < len(combos) - 1 and provedor_ativo() != "demo":
             time.sleep(PAUSA_ENTRE_CONSULTAS)
     if progresso:
         progresso(len(combos), len(combos), "concluído")
     return ResultadoVarredura(_juntar(partes), len(combos), erros, False)
 
 
-def saldo_searchapi() -> int | None:
-    """Consultas restantes na conta SearchApi (o endpoint /me não consome cota)."""
-    chave = get_secret("SEARCHAPI_KEY")
-    if not chave:
-        return None
+def saldo_api(provedor: str | None = None) -> int | None:
+    """Consultas restantes na conta do provedor (os endpoints de conta não consomem cota)."""
+    provedor = provedor or provedor_ativo()
     try:
-        resp = requests.get(SEARCHAPI_URL.rsplit("/", 1)[0] + "/me",
-                            params={"api_key": chave}, timeout=15)
-        return int(resp.json()["account"]["remaining_searches"])
+        if provedor == "serpapi":
+            resp = requests.get("https://serpapi.com/account.json",
+                                params={"api_key": get_secret("SERPAPI_KEY")}, timeout=15)
+            conta = resp.json()
+            return int(conta.get("total_searches_left", conta.get("plan_searches_left")))
+        if provedor == "searchapi":
+            resp = requests.get(SEARCHAPI_URL.rsplit("/", 1)[0] + "/me",
+                                params={"api_key": get_secret("SEARCHAPI_KEY")}, timeout=15)
+            return int(resp.json()["account"]["remaining_searches"])
     except Exception:
         return None
+    return None
+
+
+saldo_searchapi = saldo_api  # compatibilidade
 
 
 # ------------------------------------------------------------------ janela de férias
@@ -461,6 +554,58 @@ def buscar_janela(
     def cabe(ida: date, n: int) -> bool:
         return inicio <= ida and ida + timedelta(days=n) <= fim and ida >= date.today()
 
+    feitos: set[tuple[str, str, date, int]] = set()
+    partes, erros = [], []
+
+    def executar(item, i_atual: int, total: int) -> bool:
+        """Roda uma consulta; devolve False se a busca deve parar."""
+        o, d, ida, n = item
+        feitos.add(item)
+        if progresso:
+            volta_txt = f" + {n} noites" if noites else ""
+            progresso(i_atual, total, f"{o} → {d} · {ida:%d/%m}{volta_txt}")
+        p = replace(base, origem=o, destino=d, data_ida=ida,
+                    data_volta=ida + timedelta(days=n) if noites else None)
+        try:
+            df = buscar_voos(p)
+            if not df.empty:
+                partes.append(df)
+        except FlightSearchError as e:
+            erros.append(f"{o} → {d} em {ida:%d/%m}: {e}")
+            if e.fatal:
+                return False
+        if provedor_ativo() != "demo":
+            time.sleep(PAUSA_ENTRE_CONSULTAS)
+        return True
+
+    # Exploração gratuita (Travelpayouts): acha as datas promissoras sem gastar cota e
+    # usa as consultas pagas só para confirmar o preço real das melhores.
+    token_tp = get_secret("TRAVELPAYOUTS_TOKEN")
+    if token_tp and provedor_ativo() in ("serpapi", "searchapi"):
+        import exploracao
+
+        sugestoes = []
+        for o, d in rotas:
+            sugestoes += exploracao.datas_promissoras(o, d, inicio, fim, noites, token_tp)
+        sugestoes.sort(key=lambda x: x.preco)
+        confirmar = min(orcamento, exploracao.CONFIRMACOES)
+        plano_tp = []
+        for sg in sugestoes:
+            item = (sg.origem, sg.destino, sg.ida, sg.noites)
+            if item not in plano_tp and cabe(sg.ida, sg.noites):
+                plano_tp.append(item)
+            if len(plano_tp) >= confirmar:
+                break
+        if plano_tp:
+            for item in plano_tp:
+                if not executar(item, len(feitos), len(plano_tp)):
+                    return ResultadoVarredura(_juntar(partes), len(feitos), erros, True)
+            if progresso:
+                progresso(len(plano_tp), len(plano_tp), "concluído")
+            r = ResultadoVarredura(_juntar(partes), len(feitos), erros, False)
+            r.explorados = len(sugestoes)
+            return r
+
     # ~40% do orçamento refina a melhor combinação; o resto explora a janela.
     refinar = min(round(orcamento * 0.4), 6) if orcamento - len(rotas) >= 2 else 0
     por_rota = max(1, (orcamento - refinar) // len(rotas))
@@ -475,32 +620,9 @@ def buscar_janela(
             datas_ida = datas_no_periodo(inicio, vao, por_rota)
         plano.extend((o, d, ida, n_med) for ida in datas_ida)
 
-    feitos: set[tuple[str, str, date, int]] = set()
-    partes, erros = [], []
-
-    def executar(item, i_atual: int) -> bool:
-        """Roda uma consulta; devolve False se a varredura deve parar."""
-        o, d, ida, n = item
-        feitos.add(item)
-        if progresso:
-            volta_txt = f" + {n} noites" if noites else ""
-            progresso(i_atual, orcamento, f"{o} → {d} · {ida:%d/%m}{volta_txt}")
-        p = replace(base, origem=o, destino=d, data_ida=ida,
-                    data_volta=ida + timedelta(days=n) if noites else None)
-        try:
-            df = buscar_voos(p)
-            if not df.empty:
-                partes.append(df)
-        except FlightSearchError as e:
-            erros.append(f"{o} → {d} em {ida:%d/%m}: {e}")
-            if e.fatal:
-                return False
-        time.sleep(PAUSA_ENTRE_CONSULTAS)
-        return True
-
     # Fase 1 — exploração
     for item in plano[:orcamento]:
-        if not executar(item, len(feitos)):
+        if not executar(item, len(feitos), orcamento):
             return ResultadoVarredura(_juntar(partes), len(feitos), erros, True)
 
     # Fase 2 — refinamento em torno da melhor combinação
@@ -519,7 +641,7 @@ def buscar_janela(
         proximo = next((c for c in candidatos if c not in feitos and cabe(c[2], c[3])), None)
         if proximo is None:
             break
-        if not executar(proximo, len(feitos)):
+        if not executar(proximo, len(feitos), orcamento):
             return ResultadoVarredura(_juntar(partes), len(feitos), erros, True)
 
     if progresso:

@@ -14,16 +14,15 @@ O preço é o do Google Flights (via SearchApi), que é o dado objetivo da compa
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import timedelta
 
 import pandas as pd
 from pyproj import Geod
 
-from config import get_secret
 from flight_search import (
-    FlightSearchError, SearchParams, aeroportos_de, requisitar_searchapi,
+    FlightSearchError, SearchParams, aeroportos_de, menor_preco_api, params_api, params_multi,
+    provedor_ativo, requisitar_api,
 )
 
 GEOD = Geod(ellps="WGS84")
@@ -163,54 +162,46 @@ class Cotacao:
         return None if dif is None or not self.preco_sem_parada else dif / self.preco_sem_parada * 100
 
 
-def _menor_preco(dados: dict | None) -> float | None:
-    if not dados:
-        return None
-    precos = [f.get("price") for f in dados.get("best_flights", []) + dados.get("other_flights", [])]
-    precos = [p for p in precos if p]
-    return float(min(precos)) if precos else None
-
-
 def cotar(base: SearchParams, hub: str, noites: int, cia: str,
           preco_sem_parada: float | None = None) -> Cotacao:
     """Cota O→hub (ida) + hub→D (ida + noites) [+ D→O na volta] na companhia `cia`.
 
     Se `preco_sem_parada` não vier dos resultados, faz 1 consulta extra para obtê-lo
-    na mesma companhia. Gasta 1 ou 2 consultas da SearchApi.
+    na mesma companhia. Gasta 1 ou 2 consultas (nenhuma no modo demonstração).
     """
-    chave = get_secret("SEARCHAPI_KEY")
-    if not chave:
-        raise FlightSearchError("A cotação de stopover precisa da SEARCHAPI_KEY.")
+    provedor = provedor_ativo()
+    if provedor not in ("serpapi", "searchapi", "demo"):
+        raise FlightSearchError("A cotação de stopover precisa da SERPAPI_KEY ou SEARCHAPI_KEY.")
     saida_hub = base.data_ida + timedelta(days=noites)
     if base.data_volta and saida_hub >= base.data_volta:
         raise FlightSearchError("A parada não cabe antes da data de volta: reduza as noites.")
 
+    if provedor == "demo":
+        import demo
+
+        ref = preco_sem_parada or float(demo.gerar(base, "")["preco_brl"].min())
+        fator = 0.94 + 0.20 * demo._ruido(cia, hub, noites, base.data_ida)
+        return Cotacao(cia, hub, noites, round(ref * fator, 0), ref, 0)
+
     o, d = ",".join(aeroportos_de(base.origem)), ",".join(aeroportos_de(base.destino))
-    trechos = [
-        {"departure_id": o, "arrival_id": hub, "outbound_date": base.data_ida.isoformat()},
-        {"departure_id": hub, "arrival_id": d, "outbound_date": saida_hub.isoformat()},
-    ]
+    trechos = [(o, hub, base.data_ida), (hub, d, saida_hub)]
     if base.data_volta:
-        trechos.append({"departure_id": d, "arrival_id": o,
-                        "outbound_date": base.data_volta.isoformat()})
-    comum = {
-        "engine": "google_flights", "api_key": chave, "currency": "BRL", "hl": "pt-BR",
-        "adults": base.adultos, "children": base.criancas, "included_airlines": cia,
-        "travel_class": {"business": "business"}.get(base.classe, "economy"),
-    }
+        trechos.append((d, o, base.data_volta))
     consultas = 1
-    com_parada = _menor_preco(requisitar_searchapi(
-        {**comum, "flight_type": "multi_city", "multi_city_json": json.dumps(trechos)}))
+    com_parada = menor_preco_api(requisitar_api(provedor, params_multi(provedor, base, trechos, cia)))
 
     if preco_sem_parada is None:
         consultas += 1
-        sem = requisitar_searchapi({
-            **comum, "departure_id": o, "arrival_id": d,
-            "outbound_date": base.data_ida.isoformat(),
-            "flight_type": "round_trip" if base.data_volta else "one_way",
-            **({"return_date": base.data_volta.isoformat()} if base.data_volta else {}),
-        })
-        preco_sem_parada = _menor_preco(sem)
+        sem = {**params_api(provedor, passageiros=base), "departure_id": o, "arrival_id": d,
+               "outbound_date": base.data_ida.isoformat()}
+        if base.data_volta:
+            sem["return_date"] = base.data_volta.isoformat()
+        if provedor == "serpapi":
+            sem.update(type=1 if base.data_volta else 2, include_airlines=cia)
+        else:
+            sem.update(flight_type="round_trip" if base.data_volta else "one_way",
+                       included_airlines=cia)
+        preco_sem_parada = menor_preco_api(requisitar_api(provedor, sem))
 
     return Cotacao(cia, hub, noites, com_parada, preco_sem_parada, consultas)
 
