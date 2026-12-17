@@ -12,6 +12,7 @@ import streamlit as st
 
 import database as db
 from config import DATA_DIR, get_secret
+import aba_planejar
 import compra
 import stopover
 from flight_search import (
@@ -540,9 +541,10 @@ def painel_compra(tabela: pd.DataFrame, linhas_sel: list[int]) -> None:
     )
 
 
-aba_tarifas, aba_mapa, aba_hist, aba_stop = st.tabs(
+aba_tarifas, aba_mapa, aba_hist, aba_stop, aba_plan = st.tabs(
     [":material/sell: Melhores Tarifas", ":material/public: Mapa da Rota",
-     ":material/monitoring: Histórico & Tendência", ":material/hotel: Stopover"]
+     ":material/monitoring: Histórico & Tendência", ":material/hotel: Stopover",
+     ":material/family_restroom: Planejar viagem"]
 )
 
 
@@ -908,3 +910,5 @@ with aba_stop:
                                f"só na {item['companhia']}. Confirme na compra: o Google pode "
                                "mostrar a tarifa de uma combinação de voos diferente.")
 
+with aba_plan:
+    aba_planejar.render(origens[0], data_ida)
