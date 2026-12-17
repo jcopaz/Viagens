@@ -30,6 +30,9 @@ create index if not exists idx_historico_rota_data
 -- ------------------------------------------------------------
 alter table public.historico_voos enable row level security;
 
+-- Projetos novos não expõem tabelas automaticamente à API: conceder explicitamente.
+grant select, insert on public.historico_voos to anon, authenticated;
+
 drop policy if exists "leitura publica" on public.historico_voos;
 create policy "leitura publica"
     on public.historico_voos for select
