@@ -132,6 +132,7 @@ COLUNAS = [
     "origem", "destino", "data_ida", "data_volta",
     "companhia", "rota", "conexoes", "paradas", "duracao", "duracao_min",
     "partida", "chegada", "preco_brl", "url_referencia",
+    "token_compra",  # SerpApi: booking_token, ou "ida:<departure_token>" em ida e volta
 ]
 
 NIVEL_PRECO = {"low": "baixo", "typical": "típico", "high": "alto"}
@@ -214,7 +215,8 @@ def _montar_query(p: SearchParams):
 
 
 def _linha(p: SearchParams, url: str, *, companhias: list[str], aeroportos: list[str],
-           minutos: int, partida: str, chegada: str, preco: float) -> dict:
+           minutos: int, partida: str, chegada: str, preco: float,
+           token_compra: str = "") -> dict:
     return {
         "origem": p.origem,
         "destino": p.destino,
@@ -230,6 +232,7 @@ def _linha(p: SearchParams, url: str, *, companhias: list[str], aeroportos: list
         "chegada": chegada,
         "preco_brl": float(preco),
         "url_referencia": url,
+        "token_compra": token_compra,
     }
 
 
@@ -335,7 +338,8 @@ def menor_preco_api(dados: dict | None) -> float | None:
     return float(min(precos)) if precos else None
 
 
-def _buscar_api(provedor: str, p: SearchParams, url_google: str) -> pd.DataFrame:
+def params_busca(provedor: str, p: SearchParams) -> dict:
+    """Parâmetros completos de uma busca (também usados para pedir as opções de compra)."""
     params = {
         **params_api(provedor, passageiros=p),
         # Até 10 aeroportos separados por vírgula: a cidade inteira em 1 consulta.
@@ -350,8 +354,11 @@ def _buscar_api(provedor: str, p: SearchParams, url_google: str) -> pd.DataFrame
         params["type"] = 1 if p.data_volta else 2
     else:
         params["flight_type"] = "round_trip" if p.data_volta else "one_way"
+    return params
 
-    dados = requisitar_api(provedor, params)
+
+def _buscar_api(provedor: str, p: SearchParams, url_google: str) -> pd.DataFrame:
+    dados = requisitar_api(provedor, params_busca(provedor, p))
     if dados is None:
         return pd.DataFrame(columns=COLUNAS)
 
@@ -370,6 +377,8 @@ def _buscar_api(provedor: str, p: SearchParams, url_google: str) -> pd.DataFrame
             partida=_data_hora(seg[0]["departure_airport"]),
             chegada=_data_hora(seg[-1]["arrival_airport"]),
             preco=preco,
+            token_compra=(it.get("booking_token")
+                          or (f"ida:{it['departure_token']}" if it.get("departure_token") else "")),
         ))
 
     df = _montar_df(linhas, p)

@@ -12,6 +12,7 @@ import streamlit as st
 
 import database as db
 from config import DATA_DIR, get_secret
+import compra
 import stopover
 from flight_search import (
     CLASSES, DESTINOS_POR_REGIAO, LOCAIS, MAX_CONSULTAS, ORIGENS_BRASIL, FlightSearchError,
@@ -473,6 +474,72 @@ st.html(f"""
 </div>""")
 
 # ------------------------------------------------------------------ abas
+def painel_compra(tabela: pd.DataFrame, linhas_sel: list[int]) -> None:
+    """Onde comprar o voo selecionado: companhia aérea e agências, com link direto."""
+    st.html('<div class="kpi-sub" style="margin:0.4rem 0 0.2rem"><b>Onde comprar</b> · '
+            'clique numa linha da tabela para ver os preços na companhia aérea e nas agências, '
+            'com link direto para a compra.</div>')
+    if not linhas_sel:
+        return
+    linha = tabela.iloc[linhas_sel[0]].to_dict()
+    prov = "demo" if resultado.get("demo") else provedor_ativo()
+    if prov not in ("demo", "serpapi"):
+        st.info("“Onde comprar” usa a SerpApi. Configure SERPAPI_KEY nos Secrets.")
+        return
+    n = compra.consultas_necessarias(linha)
+    chave = (linha["origem"], linha["destino"], linha["data_ida"], linha.get("data_volta"),
+             linha["companhia"], linha["partida"], linha["preco_brl"])
+    cache = st.session_state.setdefault("opcoes_compra", {})
+    descr = (f"{linha['companhia']} · {linha['rota']} · {data_br(linha['data_ida'])}"
+             + (f" a {data_br(linha['data_volta'])}" if linha.get("data_volta") else ""))
+    if chave not in cache:
+        custo = "sem custo" if prov == "demo" else f"{n} consulta{'s' if n > 1 else ''}"
+        if st.button(f"Ver onde comprar ({custo})", icon=":material/shopping_cart:",
+                     help=descr, key="btn_onde_comprar"):
+            try:
+                with st.spinner("Consultando vendedores…"):
+                    cache[chave] = compra.opcoes_compra(prov, resultado["base"], linha)
+            except FlightSearchError as e:
+                st.error(str(e))
+                return
+        else:
+            st.caption(descr)
+            return
+    ops = cache[chave]
+    if ops.empty:
+        st.info("Nenhum vendedor encontrado para este voo.")
+        return
+    cia = ops[ops["tipo"].str.startswith("Companhia")]
+    mais_barato = ops.iloc[0]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Mais barato", brl(mais_barato["preco_brl"]), mais_barato["vendedor"],
+              delta_color="off")
+    if not cia.empty:
+        dif = cia.iloc[0]["preco_brl"] - mais_barato["preco_brl"]
+        c2.metric("Direto na companhia", brl(cia.iloc[0]["preco_brl"]),
+                  cia.iloc[0]["vendedor"] + (f" · {brl(dif)} a mais" if dif > 0 else ""),
+                  delta_color="off")
+    c3.metric("Vendedores", len(ops))
+    st.caption(descr + " · tarifa sem malas despachadas"
+               + (" · SIMULADO" if prov == "demo" else ""))
+    st.dataframe(
+        ops, hide_index=True, width="stretch",
+        column_order=["vendedor", "tipo", "preco_brl", "bagagem", "voos", "link", "link_volta"],
+        column_config={
+            "vendedor": st.column_config.TextColumn("Vendedor", width="medium"),
+            "tipo": st.column_config.TextColumn("Tipo", width="medium"),
+            "preco_brl": st.column_config.NumberColumn("Preço", format="R$ %.2f", width="small"),
+            "bagagem": st.column_config.TextColumn("Bagagem", width="medium"),
+            "voos": st.column_config.TextColumn("Voos", width="small"),
+            "link": st.column_config.LinkColumn("Comprar", display_text="Comprar ↗",
+                                                width="small"),
+            "link_volta": st.column_config.LinkColumn(
+                "Volta", display_text="Comprar volta ↗", width="small",
+                help="Quando a ida e a volta são vendidas separadamente."),
+        },
+    )
+
+
 aba_tarifas, aba_mapa, aba_hist, aba_stop = st.tabs(
     [":material/sell: Melhores Tarifas", ":material/public: Mapa da Rota",
      ":material/monitoring: Histórico & Tendência", ":material/hotel: Stopover"]
@@ -594,12 +661,15 @@ with aba_tarifas:
             "companhia", "rota", "paradas_badge", "duracao", "partida", "chegada",
             *(["tarifa_brl", "malas_brl"] if n_malas else []),
             "preco_brl", "faixa", "url_referencia"]
-        st.dataframe(
+        sel = st.dataframe(
             tabela,
             hide_index=True,
             width="stretch",
             height=min(38 * len(tabela) + 40, 560),
             column_order=colunas,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="tabela_tarifas",
             column_config={
                 "ida_fmt": st.column_config.TextColumn("Ida", width="small"),
                 "volta_fmt": st.column_config.TextColumn("Volta", width="small"),
@@ -628,9 +698,10 @@ with aba_tarifas:
                     "Google Flights", display_text="Abrir ↗", width="small"),
             },
         )
+        painel_compra(tabela, sel.selection.rows)
         st.download_button(
             "Exportar CSV", icon=":material/download:",
-            data=voos.drop(columns=["duracao_min"])
+            data=voos.drop(columns=["duracao_min", "token_compra"], errors="ignore")
             .to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
             file_name=f"tarifas_{datetime.now():%Y%m%d_%H%M}.csv",
             mime="text/csv",
