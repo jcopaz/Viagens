@@ -211,6 +211,9 @@ with st.sidebar:
         st.caption(f":material/travel_explore: {n_rotas} rotas = **{n_consultas} consultas**{cota}.")
     elif cota:
         st.caption(f":material/travel_explore: 1 consulta{cota}.")
+    if provedor == "direto":
+        st.warning("**SEARCHAPI_KEY não configurada.** Sem ela o Google costuma bloquear as "
+                   "buscas. No Streamlit Cloud: Settings → Secrets.", icon=":material/key_off:")
     if provedor == "searchapi":
         saldo = saldo_cache()
         if saldo is not None:

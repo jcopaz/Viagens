@@ -294,8 +294,9 @@ def _buscar_direto(p: SearchParams, query) -> pd.DataFrame:
         return pd.DataFrame(columns=COLUNAS)
     except Exception as e:
         raise FlightSearchError(
-            "O formato da página do Google Flights mudou e não pôde ser lido. "
-            "Atualize o pacote fast-flights."
+            "O Google Flights devolveu uma página que não pôde ser lida (acesso direto, "
+            "sem SearchApi). Configure o secret SEARCHAPI_KEY.",
+            fatal=True,
         ) from e
 
     linhas = []
