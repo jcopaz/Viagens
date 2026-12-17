@@ -1,21 +1,21 @@
 [theme]
-base = "dark"
-primaryColor = "#00B4D8"
-backgroundColor = "#0E1117"
-secondaryBackgroundColor = "#161B22"
-textColor = "#E6EDF3"
-borderColor = "#263040"
-linkColor = "#48CAE4"
+base = "light"
+primaryColor = "#2563EB"
+backgroundColor = "#F6F8FC"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#0F172A"
+borderColor = "#E2E8F0"
+linkColor = "#2563EB"
 font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
 codeFont = "monospace"
 baseRadius = "10px"
 showWidgetBorder = true
 showSidebarBorder = true
-chartCategoricalColors = ["#00B4D8", "#F72585", "#FFB703", "#2EC4B6", "#8E7DFF", "#90E0EF"]
+chartCategoricalColors = ["#2563EB", "#DB2777", "#F59E0B", "#10B981", "#7C3AED", "#0EA5E9"]
 
 [theme.sidebar]
-backgroundColor = "#0B1220"
-secondaryBackgroundColor = "#161B22"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F1F5F9"
 
 [client]
 toolbarMode = "minimal"

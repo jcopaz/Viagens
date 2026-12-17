@@ -11,16 +11,16 @@ from pyproj import Geod
 
 GEOD = Geod(ellps="WGS84")
 
-# Paleta "radar executivo"
-COR_FUNDO = "#0E1117"
-COR_TERRA = "#161B22"
-COR_OCEANO = "#0A1628"
-COR_FRONTEIRA = "#2A3646"
-COR_ROTA = "#00B4D8"
-COR_ORIGEM = "#00B4D8"
-COR_DESTINO = "#F72585"
-COR_CONEXAO = "#FFB703"
-GRADIENTE = [[0.0, "#00B4D8"], [0.5, "#8E7DFF"], [1.0, "#F72585"]]
+# Paleta clara
+COR_FUNDO = "#FFFFFF"
+COR_TERRA = "#F1F5F9"
+COR_OCEANO = "#E6F0FB"
+COR_FRONTEIRA = "#CBD5E1"
+COR_ROTA = "#2563EB"
+COR_ORIGEM = "#2563EB"
+COR_DESTINO = "#DB2777"
+COR_CONEXAO = "#F59E0B"
+GRADIENTE = [[0.0, "#2563EB"], [0.5, "#7C3AED"], [1.0, "#DB2777"]]
 
 
 @dataclass
@@ -84,7 +84,7 @@ def figura_rota(caminho: list[str], aeroportos: pd.DataFrame, *,
         # Halo (glow) largo e translúcido
         fig.add_trace(go.Scattergeo(
             lat=t.lats, lon=t.lons, mode="lines",
-            line=dict(width=9, color="rgba(0,180,216,0.12)"),
+            line=dict(width=9, color="rgba(37,99,235,0.14)"),
             hoverinfo="skip", showlegend=False,
         ))
         # Linha principal
@@ -119,9 +119,9 @@ def figura_rota(caminho: list[str], aeroportos: pd.DataFrame, *,
         fig.add_trace(go.Scattergeo(
             lat=[linha["latitude"]], lon=[linha["longitude"]],
             mode="markers+text", text=[cod], textposition="top center",
-            textfont=dict(color="#E6EDF3", size=13, family="Inter, sans-serif"),
+            textfont=dict(color="#0F172A", size=13, family="Inter, sans-serif"),
             marker=dict(size=13 if papel != "Conexão" else 10, color=cor,
-                        line=dict(width=2, color="rgba(255,255,255,0.85)")),
+                        line=dict(width=2, color="#FFFFFF")),
             hovertemplate=tooltip + "<extra></extra>", name=papel, showlegend=False,
         ))
 
@@ -132,8 +132,8 @@ def figura_rota(caminho: list[str], aeroportos: pd.DataFrame, *,
         showcountries=True, countrycolor=COR_FRONTEIRA, countrywidth=0.5,
         showcoastlines=True, coastlinecolor=COR_FRONTEIRA, coastlinewidth=0.6,
         showlakes=False, showframe=False,
-        lataxis=dict(showgrid=True, gridcolor="rgba(0,180,216,0.06)", dtick=15),
-        lonaxis=dict(showgrid=True, gridcolor="rgba(0,180,216,0.06)", dtick=15),
+        lataxis=dict(showgrid=True, gridcolor="rgba(37,99,235,0.07)", dtick=15),
+        lonaxis=dict(showgrid=True, gridcolor="rgba(37,99,235,0.07)", dtick=15),
         bgcolor=COR_FUNDO,
         fitbounds="locations",
     )
@@ -141,7 +141,7 @@ def figura_rota(caminho: list[str], aeroportos: pd.DataFrame, *,
         height=altura,
         margin=dict(l=0, r=0, t=0, b=0),
         paper_bgcolor=COR_FUNDO,
-        hoverlabel=dict(bgcolor="#161B22", bordercolor=COR_ROTA,
-                        font=dict(color="#E6EDF3", family="Inter, sans-serif")),
+        hoverlabel=dict(bgcolor="#FFFFFF", bordercolor="#CBD5E1",
+                        font=dict(color="#0F172A", family="Inter, sans-serif")),
     )
     return fig, trechos

@@ -2,9 +2,10 @@
 
 Busca de passagens aéreas em **BRL**, monitoramento do **histórico de preços** por rota e
 **mapa geodésico** das rotas (arcos de grande círculo no elipsoide WGS84), em uma interface
-Streamlit com visual executivo escuro.
+Streamlit com visual claro e moderno.
 
 - **Busca** no Google Flights via [`fast-flights`](https://github.com/AWeirdDev/fast-flights): só ida ou ida e volta, adultos e crianças, máximo de paradas, classe econômica ou executiva.
+- **Menor preço em qualquer data ou destino**: com *Datas flexíveis* o app varre um período (30/60/90 dias) e monta um calendário de preços. Com *Qualquer destino* (por região) ou *Qualquer origem* (10 principais aeroportos do Brasil), compara as rotas. Cada varredura faz no máximo 20 consultas.
 - **Histórico automático**: cada busca é gravada como um lote; o app mostra o menor preço histórico, a média da rota e a variação em relação à busca anterior.
 - **Banco híbrido**: usa o **Supabase** quando as chaves existem e cai para **SQLite local** quando não existem, sem mudar nada no código.
 - **Mapa da rota**: distância exata e arcos reais com `pyproj.Geod(ellps="WGS84")`, desenhados com Plotly `Scattergeo`.
@@ -26,9 +27,9 @@ Viagens/
 ├── data/
 │   ├── airports.csv        # ~6 mil aeroportos com código IATA (versionado)
 │   └── voos.db             # SQLite local (criado sob demanda, fora do Git)
-├── assets/style.css        # Cards com efeito de vidro, badges, cabeçalho, ocultação do menu
+├── assets/style.css        # Tema claro: cards, badges, cabeçalho, ocultação do menu
 ├── .streamlit/
-│   ├── config.toml         # Tema escuro (#0E1117 / #161B22, primária #00B4D8)
+│   ├── config.toml         # Tema claro (#F6F8FC / #FFFFFF, primária #2563EB)
 │   └── secrets.toml.example
 ├── .github/workflows/keep_alive.yml
 ├── .env.example
@@ -148,5 +149,8 @@ Se algum secret faltar, o passo correspondente é pulado com um aviso, sem falha
   mostra o aviso e mantém o histórico e o mapa funcionando. Para buscas mais estáveis, configure o
   secret opcional `BRIGHT_DATA_API_KEY`: a biblioteca passa então a buscar pela SERP API da
   [Bright Data](https://brightdata.com), um serviço pago.
+- A varredura faz uma consulta por combinação de rota e data, com 1 s de pausa entre elas, e
+  para na primeira verificação anti-robô. O Explorar do Google Flights (qualquer destino em uma
+  única consulta) não está disponível no `fast-flights`.
 - A coluna "Tempo de voo" soma a duração dos trechos de ida e não inclui o tempo de conexão.
 - Base de aeroportos: [OpenFlights](https://openflights.org/data.html) (Open Database License).

@@ -8,8 +8,9 @@ Erros de rede, bloqueio do Google e mudanças no formato da página viram
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
+from typing import Callable
 
 import pandas as pd
 from fast_flights import FlightQuery, FlightsNotFound, Passengers, create_query
@@ -20,7 +21,20 @@ from config import get_secret
 
 CLASSES = {"Econômica": "economy", "Executiva": "business"}
 
+# Varredura (datas flexíveis / qualquer origem / qualquer destino)
+MAX_CONSULTAS = 20
+PAUSA_ENTRE_CONSULTAS = 1.0  # segundos, para não sobrecarregar o Google Flights
+
+ORIGENS_BRASIL = ["GRU", "GIG", "BSB", "CNF", "VCP", "SSA", "REC", "FOR", "POA", "CWB"]
+DESTINOS_POR_REGIAO = {
+    "Brasil": ["GIG", "BSB", "SSA", "REC", "FOR", "POA", "CWB", "CNF", "FLN", "NAT", "MCZ", "BEL"],
+    "América do Sul": ["EZE", "SCL", "MVD", "LIM", "BOG", "ASU", "UIO", "BRC"],
+    "América do Norte e Caribe": ["MIA", "MCO", "JFK", "LAX", "CUN", "PUJ", "MEX", "YYZ"],
+    "Europa": ["LIS", "OPO", "MAD", "BCN", "CDG", "FCO", "LHR", "AMS", "FRA", "MXP"],
+}
+
 COLUNAS = [
+    "origem", "destino", "data_ida", "data_volta",
     "companhia", "rota", "conexoes", "paradas", "duracao", "duracao_min",
     "partida", "chegada", "preco_brl", "url_referencia",
 ]
@@ -109,7 +123,7 @@ def _hhmm(dt) -> str:
         return "—"
 
 
-def _normalizar(resultados, url: str) -> pd.DataFrame:
+def _normalizar(resultados, url: str, p: SearchParams) -> pd.DataFrame:
     linhas = []
     for voo in resultados:
         trechos = list(getattr(voo, "flights", None) or [])
@@ -120,6 +134,10 @@ def _normalizar(resultados, url: str) -> pd.DataFrame:
         minutos = sum(int(t.duration or 0) for t in trechos)
         companhias = list(dict.fromkeys(str(c) for c in (voo.airlines or []) if c))
         linhas.append({
+            "origem": p.origem,
+            "destino": p.destino,
+            "data_ida": p.data_ida.isoformat(),
+            "data_volta": p.data_volta.isoformat() if p.data_volta else None,
             "companhia": " · ".join(companhias) or "—",
             "rota": " → ".join(aeroportos),
             "conexoes": ",".join(aeroportos[1:-1]),
@@ -163,7 +181,78 @@ def buscar_voos(p: SearchParams) -> pd.DataFrame:
             "Atualize o pacote fast-flights."
         ) from e
 
-    df = _normalizar(resultados, query.url())
+    df = _normalizar(resultados, query.url(), p)
     if p.max_paradas is not None and not df.empty:
         df = df[df["paradas"] <= p.max_paradas].reset_index(drop=True)
     return df
+
+
+# ------------------------------------------------------------------ varredura
+def datas_no_periodo(inicio: date, dias: int, quantidade: int) -> list[date]:
+    """`quantidade` datas distribuídas de forma uniforme em [inicio, inicio + dias)."""
+    dias, quantidade = max(1, dias), max(1, min(quantidade, dias))
+    if quantidade == 1:
+        return [inicio]
+    passo = (dias - 1) / (quantidade - 1)
+    return sorted({inicio + timedelta(days=round(i * passo)) for i in range(quantidade)})
+
+
+@dataclass
+class ResultadoVarredura:
+    voos: pd.DataFrame
+    consultas: int
+    erros: list[str]
+    interrompida: bool  # parou por bloqueio do Google
+
+
+def buscar_varredura(
+    base: SearchParams,
+    origens: list[str],
+    destinos: list[str],
+    datas_ida: list[date],
+    noites: int | None = None,
+    progresso: Callable[[int, int, str], None] | None = None,
+) -> ResultadoVarredura:
+    """Busca todas as combinações origem × destino × data (até MAX_CONSULTAS).
+
+    `noites` define a volta (ida + noites) em viagens de ida e volta.
+    Para na primeira verificação anti-robô: insistir só pioraria o bloqueio.
+    """
+    combos = [(o, d, dt) for o in origens for d in destinos for dt in datas_ida if o != d]
+    if not combos:
+        raise FlightSearchError("Nenhuma combinação válida de origem e destino.")
+    if len(combos) > MAX_CONSULTAS:
+        raise FlightSearchError(
+            f"A busca geraria {len(combos)} consultas (máximo {MAX_CONSULTAS}). "
+            "Fixe a origem ou o destino, ou reduza o período."
+        )
+
+    partes, erros = [], []
+    for i, (o, d, dt) in enumerate(combos):
+        if progresso:
+            progresso(i, len(combos), f"{o} → {d} · {dt:%d/%m}")
+        volta = dt + timedelta(days=noites) if noites is not None else None
+        p = replace(base, origem=o, destino=d, data_ida=dt, data_volta=volta)
+        try:
+            df = buscar_voos(p)
+            if not df.empty:
+                partes.append(df)
+        except FlightSearchError as e:
+            erros.append(f"{o} → {d} em {dt:%d/%m}: {e}")
+            if "anti-robô" in str(e):
+                return ResultadoVarredura(_juntar(partes), i + 1, erros, True)
+        if i < len(combos) - 1:
+            time.sleep(PAUSA_ENTRE_CONSULTAS)
+    if progresso:
+        progresso(len(combos), len(combos), "concluído")
+    return ResultadoVarredura(_juntar(partes), len(combos), erros, False)
+
+
+def _juntar(partes: list[pd.DataFrame]) -> pd.DataFrame:
+    if not partes:
+        return pd.DataFrame(columns=COLUNAS)
+    return (
+        pd.concat(partes, ignore_index=True)
+        .sort_values(["preco_brl", "duracao_min"])
+        .reset_index(drop=True)
+    )

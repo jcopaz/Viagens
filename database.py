@@ -75,9 +75,16 @@ def _sqlite_conn() -> sqlite3.Connection:
 # ---------------------------------------------------------------- escrita
 def salvar_lote(voos: pd.DataFrame, *, origem: str, destino: str, data_ida: str,
                 data_volta: str | None, adultos: int, criancas: int) -> int:
-    """Grava os voos de uma busca como um lote. Retorna o nº de linhas gravadas."""
+    """Grava os voos de uma busca como um lote. Retorna o nº de linhas gravadas.
+
+    Se o DataFrame tiver as colunas data_ida/data_volta (varredura de datas),
+    o valor de cada linha prevalece sobre o argumento.
+    """
     if voos is None or voos.empty:
         return 0
+
+    def _texto(valor, padrao):
+        return padrao if valor is None or pd.isna(valor) or valor == "" else str(valor)
 
     agora = datetime.now(timezone.utc).isoformat(timespec="seconds")
     registros = [
@@ -85,8 +92,8 @@ def salvar_lote(voos: pd.DataFrame, *, origem: str, destino: str, data_ida: str,
             "created_at": agora,
             "origem": origem,
             "destino": destino,
-            "data_ida": data_ida,
-            "data_volta": data_volta,
+            "data_ida": _texto(v.get("data_ida"), data_ida),
+            "data_volta": _texto(v.get("data_volta"), data_volta),
             "adultos": int(adultos),
             "criancas": int(criancas),
             "companhia": str(v.get("companhia") or ""),
